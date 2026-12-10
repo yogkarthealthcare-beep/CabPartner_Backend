@@ -63,6 +63,9 @@ async function paginatePrismaQuery({
       pagination: {
         page: safePage,
         limit: safeLimit,
+        total: totalItems,
+        totalPages,
+        hasNext: hasMore,
         total_items: totalItems,
         total_pages: totalPages,
         has_more: hasMore,

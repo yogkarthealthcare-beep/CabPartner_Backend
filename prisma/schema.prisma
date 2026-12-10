@@ -25,12 +25,88 @@ enum DocType {
   pan
   dl
   rc
+  bank
 }
 
 enum DocumentStatus {
   pending
   verified
   rejected
+}
+
+enum DriverAccountStatus {
+  PENDING_REVIEW
+  APPROVED
+  REJECTED
+  SUSPENDED
+}
+
+enum KycItemStatus {
+  NOT_STARTED
+  OTP_SENT
+  PENDING
+  PENDING_PROVIDER
+  PENDING_ADMIN_REVIEW
+  VERIFIED
+  REJECTED
+  NAME_MISMATCH
+  EXPIRED
+  LOCKED
+}
+
+enum VehicleDocType {
+  RC
+  PUC
+  INSURANCE
+  PERMIT
+  FITNESS
+  OWNER_DECLARATION
+}
+
+enum VehiclePhotoType {
+  FRONT
+  BACK
+  LEFT
+  RIGHT
+  INTERIOR
+  NUMBER_PLATE
+}
+
+enum SelectionStatus {
+  PENDING_APPROVAL
+  APPROVED
+  REJECTED
+  WITHDRAWN
+}
+
+enum DevicePlatform {
+  ANDROID
+  IOS
+  WEB
+}
+
+enum SosAlertStatus {
+  OPEN
+  ACKNOWLEDGED
+  RESOLVED
+}
+
+enum SupportTicketStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+  CLOSED
+}
+
+enum SupportTicketPriority {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+enum SettlementStatus {
+  PENDING
+  SETTLED
 }
 
 enum BookingStatus {
@@ -110,25 +186,63 @@ enum SubscriptionStatus {
 }
 
 model User {
-  id                 String             @id @default(uuid())
-  countryCode        String
-  phone              String
-  name               String
-  role               UserRole
-  isOnline           Boolean            @default(false)
-  verificationStatus VerificationStatus @default(pending)
-  rejectionReason    String?
-  createdAt          DateTime           @default(now())
-  updatedAt          DateTime           @updatedAt
+  id                    String              @id @default(uuid())
+  countryCode           String
+  phone                 String
+  name                  String
+  role                  UserRole
+  isOnline              Boolean             @default(false)
+  verificationStatus    VerificationStatus  @default(pending)
+  rejectionReason       String?
+  dob                   DateTime?           @db.Date
+  email                 String?
+  gender                String?
+  city                  String?
+  state                 String?
+  address               String?
+  pincode               String?
+  profilePhoto          String?
+  cabPartnerName        String?
+  experienceYears       Int?
+  languages             Json?
+  serviceCities         Json?
+  emergencyContactName  String?
+  emergencyContactPhone String?
+  referralCode          String?
+  fcmToken              String?
+  lastLoginAt           DateTime?
+  termsAcceptedAt       DateTime?
+  privacyAcceptedAt     DateTime?
+  accountStatus         DriverAccountStatus @default(PENDING_REVIEW)
+  suspendedReason       String?
+  reviewedBy            String?
+  reviewedAt            DateTime?
+  isAvailable           Boolean             @default(false)
+  isDemo                Boolean             @default(false)
+  isDeleted             Boolean             @default(false)
+  deletedAt             DateTime?
+  cancellationCount     Int                 @default(0)
+  averageRating         Decimal             @default(0) @db.Decimal(3, 2)
+  ratingCount           Int                 @default(0)
+  createdAt             DateTime            @default(now())
+  updatedAt             DateTime            @updatedAt
 
   vehicles           Vehicle[]
   documents          UserDocument[]
-  createdBookings    Booking[]          @relation("BookingCreator")
-  assignedBookings   Booking[]          @relation("BookingDriver")
+  driverKycDetails   DriverKycDetails?
+  bankAccounts       DriverBankAccount[]
+  kycConsents        KycConsent[]
+  vehicleDocuments   VehicleDocument[]
+  vehiclePhotos      VehiclePhoto[]
+  createdBookings    Booking[]               @relation("BookingCreator")
+  assignedBookings   Booking[]               @relation("BookingDriver")
+  bookingSelections  BookingDriverSelection[]
+  driverLocation     DriverLocation?
+  deviceTokens       DeviceToken[]
   negotiations       Negotiation[]
   agreements         Agreement[]
-  agentChats         Chat[]             @relation("ChatAgent")
-  driverChats        Chat[]             @relation("ChatDriver")
+  agentChats         Chat[]                  @relation("ChatAgent")
+  driverChats        Chat[]                  @relation("ChatDriver")
   sentMessages       Message[]
   wallet             Wallet?
   walletTransactions WalletTransaction[]
@@ -136,11 +250,19 @@ model User {
   subscriptions      Subscription[]
   notifications      Notification[]
   savedBookings      SavedBooking[]
+  ratingsGiven       Rating[]                @relation("RatingFromUser")
+  ratingsReceived    Rating[]                @relation("RatingToUser")
+  sosAlerts          SosAlert[]
+  supportTickets     SupportTicket[]
+  driverEarnings     DriverEarning[]
 
   @@unique([countryCode, phone])
   @@index([phone])
   @@index([role])
   @@index([verificationStatus])
+  @@index([accountStatus])
+  @@index([city])
+  @@index([isDemo])
   @@map("users")
 }
 
@@ -207,6 +329,7 @@ model VehicleCategory {
   name            String   @unique
   seatingCapacity Int
   iconKey         String
+  requiredDocs    Json?
   isActive        Boolean  @default(true)
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
@@ -219,19 +342,42 @@ model VehicleCategory {
 }
 
 model Vehicle {
-  id            String   @id @default(uuid())
-  driverId      String
-  vehicleNumber String   @unique
-  categoryId    String
-  rcVerified    Boolean  @default(false)
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  id                String        @id @default(uuid())
+  driverId          String
+  vehicleNumber     String        @unique
+  categoryId        String
+  rcVerified        Boolean       @default(false)
+  make              String?
+  model             String?
+  manufacturingYear Int?
+  color             String?
+  seatingCapacity   Int?
+  fuelType          String?
+  acAvailable       Boolean       @default(true)
+  ownerName         String?
+  vehicleClass      String?
+  registrationDate  DateTime?     @db.Date
+  rcFrontUrl        String?
+  rcBackUrl         String?
+  rcStatus          KycItemStatus @default(NOT_STARTED)
+  isVerified        Boolean       @default(false)
+  isActive          Boolean       @default(false)
+  blacklistFlag     Boolean       @default(false)
+  nocFlag           Boolean       @default(false)
+  rejectionReason   String?
+  verifiedAt        DateTime?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
 
-  driver   User            @relation(fields: [driverId], references: [id], onDelete: Cascade)
-  category VehicleCategory @relation(fields: [categoryId], references: [id])
+  driver    User              @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  category  VehicleCategory   @relation(fields: [categoryId], references: [id])
+  documents VehicleDocument[]
+  photos    VehiclePhoto[]
 
   @@index([driverId])
   @@index([categoryId])
+  @@index([isVerified])
+  @@index([isActive])
   @@map("vehicles")
 }
 
@@ -242,10 +388,24 @@ model UserDocument {
   docNumberMasked    String
   docNumberEncrypted String?
   fileUrl            String
+  fileBackUrl        String?
   status             DocumentStatus @default(pending)
+  kycStatus          KycItemStatus  @default(PENDING)
   providerName       String?
   providerRefId      String?
   verifiedAt         DateTime?
+  issuedDate         DateTime?      @db.Date
+  expiryDate         DateTime?      @db.Date
+  nameOnDoc          String?
+  nameMatchScore     Int?
+  attemptCount       Int            @default(0)
+  lastAttemptAt      DateTime?
+  lockedUntil        DateTime?
+  extractedData      Json?
+  panAadhaarLinked   Boolean?
+  reviewedBy         String?
+  reviewedAt         DateTime?
+  overrideReason     String?
   rejectionReason    String?
   consentGivenAt     DateTime?
   createdAt          DateTime       @default(now())
@@ -256,20 +416,34 @@ model UserDocument {
 
   @@index([userId, docType])
   @@index([status])
+  @@index([kycStatus])
   @@map("user_documents")
 }
 
 model VerificationLog {
-  id          String   @id @default(uuid())
-  documentId  String
-  provider    String
-  rawResponse Json
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  id                String   @id @default(uuid())
+  documentId        String?
+  driverId          String?
+  vehicleId         String?
+  vehicleDocumentId String?
+  docType           String?
+  provider          String
+  endpoint          String?
+  maskedRequest     Json?
+  rawResponse       Json
+  encryptedResponse String?
+  httpStatus        Int?
+  latencyMs         Int?
+  result            String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
 
-  document UserDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  document UserDocument? @relation(fields: [documentId], references: [id], onDelete: Cascade)
 
   @@index([documentId])
+  @@index([driverId])
+  @@index([docType])
+  @@index([createdAt])
   @@map("verification_logs")
 }
 
@@ -304,11 +478,21 @@ model Booking {
   paymentTerms       Json?
   customerName       String?
   customerPhone      String?
-  assignedDriverId     String?
-  driverApprovalStatus DriverApprovalStatus @default(PENDING)
-  driverApprovedAt     DateTime?
-  driverApprovedBy     String?
-  currentStage         Int                  @default(1)
+  assignedDriverId      String?
+  driverApprovalStatus  DriverApprovalStatus @default(PENDING)
+  driverApprovedAt      DateTime?
+  driverApprovedBy      String?
+  chatEnabled           Boolean              @default(false)
+  tripStartOtpHash      String?
+  tripStartOtpExpiresAt DateTime?
+  arrivedAt             DateTime?
+  finalDistanceKm       Decimal?             @db.Decimal(10, 2)
+  tollCharges           Decimal              @default(0) @db.Decimal(12, 2)
+  parkingCharges        Decimal              @default(0) @db.Decimal(12, 2)
+  waitingCharges        Decimal              @default(0) @db.Decimal(12, 2)
+  paymentMode           String?
+  cashCollected         Decimal              @default(0) @db.Decimal(12, 2)
+  currentStage          Int                  @default(1)
   status             BookingStatus @default(DRAFT)
   publishedAt        DateTime?
   refundedAmount     Decimal       @default(0) @db.Decimal(12, 2)
@@ -325,11 +509,16 @@ model Booking {
   vehicleCategory    VehicleCategory?    @relation(fields: [vehicleCategoryId], references: [id])
   negotiations       Negotiation[]
   agreements         Agreement[]
-  chats              Chat[]
+  chats               Chat[]
   bookingChatMessages BookingChatMessage[]
-  payments           Payment[]
-  walletTransactions WalletTransaction[]
-  savedBy            SavedBooking[]
+  driverSelections    BookingDriverSelection[]
+  statusHistory       BookingStatusHistory[]
+  payments            Payment[]
+  walletTransactions  WalletTransaction[]
+  savedBy             SavedBooking[]
+  ratings             Rating[]
+  sosAlerts           SosAlert[]
+  earnings            DriverEarning[]
 
   @@index([status])
   @@index([tripType])
@@ -617,4 +806,356 @@ model BookingChatMessage {
   @@index([bookingId, createdAt])
   @@index([senderId])
   @@map("booking_chat_messages")
+}
+
+
+model DriverKycDetails {
+  id                   String        @id @default(uuid())
+  driverId             String        @unique
+  aadhaarLast4         String?
+  aadhaarName          String?
+  aadhaarDob           DateTime?     @db.Date
+  aadhaarGender        String?
+  aadhaarState         String?
+  aadhaarPincode       String?
+  aadhaarRequestId     String?
+  aadhaarOtpHash       String?
+  aadhaarOtpExpiresAt  DateTime?
+  aadhaarResendCount   Int           @default(0)
+  aadhaarStatus        KycItemStatus @default(NOT_STARTED)
+  aadhaarNameMatchScore Int?
+  aadhaarVerifiedAt    DateTime?
+  aadhaarAttemptCount  Int           @default(0)
+  aadhaarLastAttemptAt DateTime?
+  aadhaarLockedUntil   DateTime?
+  aadhaarRejectionReason String?
+
+  panMasked            String?
+  panEncrypted         String?
+  panName              String?
+  panStatus            KycItemStatus @default(NOT_STARTED)
+  panNameMatchScore    Int?
+  panAadhaarLinked     Boolean?
+  panVerifiedAt        DateTime?
+  panAttemptCount      Int           @default(0)
+  panLastAttemptAt     DateTime?
+  panLockedUntil       DateTime?
+  panRejectionReason   String?
+
+  dlMasked             String?
+  dlEncrypted          String?
+  dlName               String?
+  dlDob                DateTime?     @db.Date
+  dlIssueDate          DateTime?     @db.Date
+  dlValidUptoNt        DateTime?     @db.Date
+  dlValidUptoTr        DateTime?     @db.Date
+  dlVehicleClasses     Json?
+  dlFrontUrl           String?
+  dlBackUrl            String?
+  dlStatus             KycItemStatus @default(NOT_STARTED)
+  dlNameMatchScore     Int?
+  dlVerifiedAt         DateTime?
+  dlAttemptCount       Int           @default(0)
+  dlLastAttemptAt      DateTime?
+  dlLockedUntil        DateTime?
+  dlRejectionReason    String?
+
+  createdAt            DateTime      @default(now())
+  updatedAt            DateTime      @updatedAt
+
+  driver User @relation(fields: [driverId], references: [id], onDelete: Cascade)
+
+  @@index([aadhaarLast4, aadhaarDob])
+  @@index([panMasked])
+  @@index([dlMasked])
+  @@map("driver_kyc_details")
+}
+
+model DriverBankAccount {
+  id                     String        @id @default(uuid())
+  driverId               String
+  accountHolderName      String
+  accountLast4           String
+  accountNumberEncrypted String
+  ifsc                   String
+  upiId                  String?
+  bankName               String?
+  branch                 String?
+  nameAtBank             String?
+  nameMatchScore         Int?
+  status                 KycItemStatus @default(PENDING)
+  rejectionReason        String?
+  providerRefId          String?
+  attemptCount           Int           @default(0)
+  lastAttemptAt          DateTime?
+  lockedUntil            DateTime?
+  isPrimary              Boolean       @default(true)
+  verifiedAt             DateTime?
+  createdAt              DateTime      @default(now())
+  updatedAt              DateTime      @updatedAt
+
+  driver User @relation(fields: [driverId], references: [id], onDelete: Cascade)
+
+  @@index([driverId])
+  @@index([accountLast4, ifsc])
+  @@index([status])
+  @@map("driver_bank_accounts")
+}
+
+model VehicleDocument {
+  id                      String         @id @default(uuid())
+  vehicleId               String
+  driverId                String
+  docType                 VehicleDocType
+  documentNumberMasked    String?
+  documentNumberEncrypted String?
+  issueDate               DateTime?      @db.Date
+  expiryDate              DateTime?      @db.Date
+  fileUrl                 String
+  fileBackUrl             String?
+  status                  KycItemStatus  @default(PENDING)
+  providerName            String?
+  providerRefId           String?
+  extractedData           Json?
+  nameMatchScore          Int?
+  attemptCount            Int            @default(0)
+  lastAttemptAt           DateTime?
+  lockedUntil             DateTime?
+  rejectionReason         String?
+  expiryNotified30dAt     DateTime?
+  expiryNotified7dAt      DateTime?
+  verifiedAt              DateTime?
+  createdAt               DateTime       @default(now())
+  updatedAt               DateTime       @updatedAt
+
+  vehicle Vehicle @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  driver  User    @relation(fields: [driverId], references: [id], onDelete: Cascade)
+
+  @@unique([vehicleId, docType])
+  @@index([driverId])
+  @@index([status])
+  @@index([expiryDate])
+  @@map("vehicle_documents")
+}
+
+model VehiclePhoto {
+  id        String           @id @default(uuid())
+  vehicleId String
+  driverId  String
+  photoType VehiclePhotoType
+  fileUrl   String
+  createdAt DateTime         @default(now())
+  updatedAt DateTime         @updatedAt
+
+  vehicle Vehicle @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  driver  User    @relation(fields: [driverId], references: [id], onDelete: Cascade)
+
+  @@unique([vehicleId, photoType])
+  @@index([driverId])
+  @@map("vehicle_photos")
+}
+
+model KycConsent {
+  id                 String   @id @default(uuid())
+  driverId           String
+  purpose            String
+  consentTextVersion String
+  ip                 String?
+  userAgent          String?
+  givenAt            DateTime @default(now())
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  driver User @relation(fields: [driverId], references: [id], onDelete: Cascade)
+
+  @@index([driverId, purpose])
+  @@map("kyc_consents")
+}
+
+model BookingDriverSelection {
+  id              String          @id @default(uuid())
+  bookingId       String
+  driverId        String
+  status          SelectionStatus @default(PENDING_APPROVAL)
+  selectedAt      DateTime        @default(now())
+  approvedBy      String?
+  approvedAt      DateTime?
+  rejectionReason String?
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  driver  User    @relation(fields: [driverId], references: [id], onDelete: Cascade)
+
+  @@unique([bookingId, driverId])
+  @@index([status])
+  @@index([driverId])
+  @@map("booking_driver_selections")
+}
+
+model BookingStatusHistory {
+  id         String   @id @default(uuid())
+  bookingId  String
+  fromStatus String?
+  toStatus   String
+  changedBy  String?
+  role       String?
+  reason     String?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@index([bookingId, createdAt])
+  @@map("booking_status_history")
+}
+
+model DriverLocation {
+  id        String   @id @default(uuid())
+  driverId  String   @unique
+  latitude  Decimal  @db.Decimal(10, 7)
+  longitude Decimal  @db.Decimal(10, 7)
+  heading   Decimal? @db.Decimal(6, 2)
+  speed     Decimal? @db.Decimal(6, 2)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  driver User @relation(fields: [driverId], references: [id], onDelete: Cascade)
+
+  @@map("driver_locations")
+}
+
+model DeviceToken {
+  id        String         @id @default(uuid())
+  userId    String
+  fcmToken  String         @unique
+  platform  DevicePlatform @default(ANDROID)
+  isActive  Boolean        @default(true)
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("device_tokens")
+}
+
+model Rating {
+  id         String   @id @default(uuid())
+  bookingId  String
+  fromUserId String
+  toUserId   String
+  fromRole   String
+  toRole     String
+  score      Int
+  comment    String?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  booking  Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  fromUser User    @relation("RatingFromUser", fields: [fromUserId], references: [id], onDelete: Cascade)
+  toUser   User    @relation("RatingToUser", fields: [toUserId], references: [id], onDelete: Cascade)
+
+  @@unique([bookingId, fromUserId])
+  @@index([toUserId])
+  @@map("ratings")
+}
+
+model SosAlert {
+  id         String         @id @default(uuid())
+  driverId   String
+  bookingId  String?
+  latitude   Decimal        @db.Decimal(10, 7)
+  longitude  Decimal        @db.Decimal(10, 7)
+  note       String?
+  status     SosAlertStatus @default(OPEN)
+  resolvedBy String?
+  resolvedAt DateTime?
+  createdAt  DateTime       @default(now())
+  updatedAt  DateTime       @updatedAt
+
+  driver  User     @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  booking Booking? @relation(fields: [bookingId], references: [id], onDelete: SetNull)
+
+  @@index([driverId])
+  @@index([status])
+  @@map("sos_alerts")
+}
+
+model SupportTicket {
+  id           String                @id @default(uuid())
+  ticketNumber String                @unique
+  driverId     String
+  bookingId    String?
+  subject      String
+  category     String                @default("GENERAL")
+  status       SupportTicketStatus   @default(OPEN)
+  priority     SupportTicketPriority @default(MEDIUM)
+  createdAt    DateTime              @default(now())
+  updatedAt    DateTime              @updatedAt
+
+  driver   User                   @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  messages SupportTicketMessage[]
+
+  @@index([driverId])
+  @@index([status])
+  @@map("support_tickets")
+}
+
+model SupportTicketMessage {
+  id         String   @id @default(uuid())
+  ticketId   String
+  senderId   String
+  senderRole String
+  message    String
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  ticket SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+
+  @@index([ticketId, createdAt])
+  @@map("support_ticket_messages")
+}
+
+model DriverEarning {
+  id                 String           @id @default(uuid())
+  driverId           String
+  bookingId          String           @unique
+  baseFare           Decimal          @db.Decimal(12, 2)
+  tollCharges        Decimal          @default(0) @db.Decimal(12, 2)
+  parkingCharges     Decimal          @default(0) @db.Decimal(12, 2)
+  waitingCharges     Decimal          @default(0) @db.Decimal(12, 2)
+  grossAmount        Decimal          @db.Decimal(12, 2)
+  commissionDeducted Decimal          @default(0) @db.Decimal(12, 2)
+  penaltyDeducted    Decimal          @default(0) @db.Decimal(12, 2)
+  netEarning         Decimal          @db.Decimal(12, 2)
+  paymentMode        String           @default("ONLINE")
+  cashCollected      Decimal          @default(0) @db.Decimal(12, 2)
+  settlementStatus   SettlementStatus @default(SETTLED)
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+
+  driver  User    @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@index([driverId, createdAt])
+  @@map("driver_earnings")
+}
+
+model AuditLog {
+  id        String   @id @default(uuid())
+  adminId   String
+  action    String
+  entity    String
+  entityId  String
+  before    Json?
+  after     Json?
+  ip        String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([adminId])
+  @@index([entity, entityId])
+  @@index([createdAt])
+  @@map("audit_logs")
 }

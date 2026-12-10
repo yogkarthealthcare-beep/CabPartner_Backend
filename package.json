@@ -7,9 +7,11 @@
     "start": "node server.js",
     "dev": "nodemon server.js",
     "prisma:generate": "node src/scripts/prismaWithEnv.js generate",
-    "prisma:migrate": "node src/scripts/prismaWithEnv.js migrate deploy",
+    "prisma:migrate": "node src/scripts/prismaWithEnv.js migrate dev",
+    "prisma:deploy": "node src/scripts/prismaWithEnv.js migrate deploy",
     "prisma:migrate:dev": "node src/scripts/prismaWithEnv.js migrate dev",
     "prisma:seed": "node prisma/seed.js",
+    "seed:demo": "node prisma/seed.js --demo",
     "setup": "node src/scripts/prismaWithEnv.js generate && node src/scripts/prismaWithEnv.js migrate deploy && node prisma/seed.js",
     "lint:syntax": "node -e \"const fs=require('fs'),path=require('path');function walk(d){for(const e of fs.readdirSync(d,{withFileTypes:true})){if(['node_modules','.git','uploads'].includes(e.name))continue;const p=path.join(d,e.name);if(e.isDirectory())walk(p);else if(e.name.endsWith('.js'))require('child_process').execFileSync(process.execPath,['--check',p]);}}walk('.');console.log('Syntax OK');\""
   },

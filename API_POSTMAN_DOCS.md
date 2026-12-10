@@ -76,14 +76,16 @@ if (json && json.success && json.data && json.data.token) {
 | 6-Stage Cab Partner Bookings | 9 | `POST /api/bookings/estimate-pricing`, `POST /api/bookings/draft`, `POST /api/bookings`, `GET /api/bookings`, `GET /api/bookings/my-posted` (`GET /api/my-posted-bookings`), `GET /api/bookings/:id`, `PUT /api/bookings/:id`, `PATCH /api/bookings/:id/stage`, `POST /api/bookings/:id/publish` *(also mounted at `/api/v1/bookings`)* |
 | Wallet & Transaction Ledger | 7 | `GET /api/wallet`, `GET /api/wallet/:userId`, `POST /api/wallet/add-money`, `POST /api/wallet/debit`, `POST /api/wallet/refund`, `GET /api/wallet/transactions`, `GET /api/wallet/transactions/:transactionId` *(also mounted at `/api/v1/wallet`)* |
 | Booking-Linked Driver Chat & Quick Replies | 5 | `PATCH /api/bookings/:bookingId/approve-driver`, `GET /api/bookings/:bookingId/chat/options`, `GET /api/chat/quick-options`, `GET /api/bookings/:bookingId/chat/messages`, `POST /api/bookings/:bookingId/chat/messages` *(also mounted under `/api/v1/...`)* |
+| Driver Auth, Profile & Availability | 12 | `POST /api/driver/auth/send-otp`, `POST /api/driver/auth/verify-otp`, `POST /api/driver/auth/logout`, `POST /api/driver/register`, `GET /api/driver/profile`, `PUT /api/driver/profile`, `PUT /api/driver/profile/photo`, `GET /api/driver/onboarding-status`, `PUT /api/driver/availability`, `PUT /api/driver/location`, `PUT /api/driver/device-token`, `DELETE /api/driver/account` *(also mounted under `/api/v1/driver`)* |
 
 ### Pending Modules (Schema Exists in `prisma/schema.prisma`, Routes Not Yet Implemented)
-The following database tables exist in `prisma/schema.prisma`, **but do not have route/controller implementations yet**:
-- **KYC & Uploads (Phase 2):** `user_documents`, `verification_logs` (`/uploads/document`, `/users/verification-status`, `/users/online-status`, `/users/profile`, Aadhaar/PAN/DL/RC third-party verification)
-- **Vehicles & Marketplace Lifecycle (Phase 3):** `vehicles`, `vehicle_categories`, `saved_bookings`, trip start/complete/cancel
-- **Negotiations & Agreements (Phase 4):** `negotiations`, `agreements`, `chats`, `messages`
-- **Payments, Payouts, Subscriptions, Notifications & Dashboard (Phase 5):** `payments`, `payouts`, `subscription_plans`, `subscriptions`, `notifications`
-- **Admin Management APIs (Phase 6):** `/admin/settings`, `/admin/icons`, `/admin/users`, `/admin/bookings`, `/admin/payments`, `/admin/payouts`, `/admin/dashboard`, vehicle category & subscription plan CRUD
+The following database tables exist in `prisma/schema.prisma`, **but do not have route/controller implementations yet** (scheduled for Phases 2–7):
+- **Phase 2 — Driver KYC & Document Verification:** Consent, Aadhaar OTP, PAN, Bank Account, DL verification (`/api/driver/verification/*`)
+- **Phase 3 — Vehicles & Compliance Docs:** Vehicle CRUD, RC verification, PUC/Insurance/Permit/Fitness/Owner Declaration, Vehicle Photos, Secure Document Download (`/api/driver/vehicles/*`, `/api/driver/documents/*`), Expiry Cron
+- **Phase 4 — Driver Bookings & Trip Execution:** Available/assigned bookings, atomic selection, withdraw, chat integration, arrived/OTP start/complete/cancel
+- **Phase 5 — Earnings, Wallet, Payouts, Ratings, SOS, Support & Notifications**
+- **Phase 6 — Admin Driver Management, Review Queue & Audit Logs** (`/api/admin/drivers/*`, `/api/admin/kyc/*`, `/api/admin/driver-selections/*`, `/api/admin/driver-payouts/*`, `/api/admin/sos-alerts`)
+- **Phase 7 — Demo Seed, Full `/docs` Suite (`API_DOCUMENTATION.md`, `api_endpoints.json`, `openapi.json`, `api_spec.html`), Smoke Tests**
 
 ---
 
@@ -1617,3 +1619,231 @@ Sends a message on an approved booking and returns `suggested_replies` for click
   - `400 Bad Request` — Empty payload or unknown `quick_message_key`.
   - `403 Forbidden` — `"Chat will be enabled once the driver is approved for this booking by the company."`
   - `404 Not Found` — Booking not found.
+
+
+---
+
+### Module H: Driver Auth, Profile, Onboarding & Availability (`/api/driver`)
+
+> All routes below work on **both** `{{base_url}}/api/driver/...` and `{{base_url}}/api/v1/driver/...`.
+> Public static access to `uploads/documents`, `uploads/vehicle-docs`, and `uploads/temp` is blocked (`403 PRIVATE_DOCUMENT_ACCESS_DENIED`); only `icons`, `profiles`, and `vehicles` photos are publicly served.
+
+---
+
+#### 29. Driver Send OTP
+- **Method & URL:** `POST {{base_url}}/api/driver/auth/send-otp`
+- **Headers:** `Content-Type: application/json`
+- **Request Body:**
+```json
+{
+  "country_code": "+91",
+  "mobile_no": "9876500001"
+}
+```
+- **Sample Success Response (200 OK):**
+```json
+{
+  "success": true,
+  "message": "Driver OTP sent successfully",
+  "data": {
+    "country_code": "+91",
+    "mobile_no": "9876500001",
+    "expires_in_seconds": 300,
+    "mock_otp": "482910"
+  }
+}
+```
+
+---
+
+#### 30. Driver Verify OTP
+- **Method & URL:** `POST {{base_url}}/api/driver/auth/verify-otp`
+- **Headers:** `Content-Type: application/json`
+- **Request Body:**
+```json
+{
+  "country_code": "+91",
+  "mobile_no": "9876500001",
+  "otp": "{{mock_otp}}"
+}
+```
+- **Sample Success Response (200 OK — New Driver):**
+```json
+{
+  "success": true,
+  "message": "OTP verified. Complete driver registration.",
+  "data": {
+    "is_new_user": true,
+    "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+    "driver": null
+  }
+}
+```
+
+---
+
+#### 31. Driver Registration
+- **Method & URL:** `POST {{base_url}}/api/driver/register`
+- **Headers:**
+  - `Content-Type: application/json`
+  - `Authorization: Bearer {{reg_token}}`
+- **Request Body (`dob` uses configured `date_format`, default `DD-MM-YYYY`):**
+```json
+{
+  "full_name": "Ramesh Kumar",
+  "dob": "15-05-1992",
+  "email": "ramesh.driver@example.com",
+  "gender": "MALE",
+  "city": "New Delhi",
+  "state": "Delhi NCR",
+  "address": "House 14, Dwarka Sector 10, New Delhi",
+  "pincode": "110075",
+  "cab_partner_name": "SELF_OPERATED",
+  "experience_years": 6,
+  "languages": ["Hindi", "English"],
+  "service_cities": ["New Delhi", "Gurugram", "Noida"],
+  "emergency_contact_name": "Suresh Kumar",
+  "emergency_contact_phone": "9876500099",
+  "terms_accepted": true,
+  "privacy_accepted": true
+}
+```
+- **Sample Success Response (201 Created):**
+```json
+{
+  "success": true,
+  "message": "Driver registration completed successfully",
+  "data": {
+    "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+    "driver": {
+      "id": "d1d2d3d4-1111-4222-8333-444455556666",
+      "country_code": "+91",
+      "mobile_no": "9876500001",
+      "full_name": "Ramesh Kumar",
+      "role": "driver",
+      "dob": "15-05-1992",
+      "city": "New Delhi",
+      "state": "Delhi NCR",
+      "account_status": "PENDING_REVIEW",
+      "is_available": false,
+      "created_at": "10-12-2026 15:45"
+    }
+  }
+}
+```
+
+---
+
+#### 32. Driver Logout
+- **Method & URL:** `POST {{base_url}}/api/driver/auth/logout`
+- **Headers:** `Authorization: Bearer {{auth_token}}`
+
+---
+
+#### 33. Get Driver Profile
+- **Method & URL:** `GET {{base_url}}/api/driver/profile`
+- **Headers:** `Authorization: Bearer {{auth_token}}`
+
+---
+
+#### 34. Update Driver Profile
+- **Method & URL:** `PUT {{base_url}}/api/driver/profile`
+- **Headers:** `Content-Type: application/json`, `Authorization: Bearer {{auth_token}}`
+- **Request Body:**
+```json
+{
+  "city": "Gurugram",
+  "service_cities": ["New Delhi", "Gurugram", "Faridabad"],
+  "experience_years": 7
+}
+```
+
+---
+
+#### 35. Upload Driver Profile Photo
+- **Method & URL:** `PUT {{base_url}}/api/driver/profile/photo`
+- **Headers:** `Authorization: Bearer {{auth_token}}`
+- **Body (`multipart/form-data`):** `photo` *(JPG/JPEG/PNG, max 5 MB, magic-byte verified)*
+
+---
+
+#### 36. Get Driver Onboarding Checklist Status
+- **Method & URL:** `GET {{base_url}}/api/driver/onboarding-status`
+- **Headers:** `Authorization: Bearer {{auth_token}}`
+- **Sample Success Response (200 OK):**
+```json
+{
+  "success": true,
+  "message": "Driver onboarding status fetched successfully",
+  "data": {
+    "account_status": "PENDING_REVIEW",
+    "verification_status": "pending",
+    "is_available": false,
+    "can_go_online": false,
+    "blocking_reasons": ["Account status is PENDING_REVIEW (requires APPROVED)"],
+    "overall_percent": 13,
+    "completed_steps": 1,
+    "total_steps": 8,
+    "missing_steps": ["aadhaar", "pan", "bank", "dl", "rc", "vehicle_photos", "vehicle_documents"],
+    "checklist": {
+      "profile": { "status": "VERIFIED", "completed": true },
+      "aadhaar": { "status": "NOT_STARTED", "completed": false, "aadhaar_last4": null },
+      "pan": { "status": "NOT_STARTED", "completed": false, "pan_masked": null },
+      "bank": { "status": "NOT_STARTED", "completed": false, "account_last4": null },
+      "dl": { "status": "NOT_STARTED", "completed": false, "dl_masked": null },
+      "rc": { "status": "NOT_STARTED", "completed": false, "vehicle_id": null, "vehicle_number": null },
+      "vehicle_photos": { "status": "NOT_STARTED", "completed": false, "uploaded_count": 0, "required_count": 6 },
+      "vehicle_documents": { "status": "NOT_STARTED", "completed": false, "items": [] }
+    }
+  }
+}
+```
+
+---
+
+#### 37. Toggle Driver Availability (`403 DRIVER_NOT_APPROVED` unless `APPROVED`)
+- **Method & URL:** `PUT {{base_url}}/api/driver/availability`
+- **Headers:** `Content-Type: application/json`, `Authorization: Bearer {{auth_token}}`
+- **Request Body:**
+```json
+{
+  "is_available": true,
+  "latitude": 28.5921,
+  "longitude": 77.0460
+}
+```
+
+---
+
+#### 38. Update Driver GPS Location
+- **Method & URL:** `PUT {{base_url}}/api/driver/location`
+- **Headers:** `Content-Type: application/json`, `Authorization: Bearer {{auth_token}}`
+- **Request Body:**
+```json
+{
+  "latitude": 28.5921,
+  "longitude": 77.0460,
+  "heading": 90,
+  "speed": 42.5
+}
+```
+
+---
+
+#### 39. Register / Update Driver FCM Device Token
+- **Method & URL:** `PUT {{base_url}}/api/driver/device-token`
+- **Headers:** `Content-Type: application/json`, `Authorization: Bearer {{auth_token}}`
+- **Request Body:**
+```json
+{
+  "fcm_token": "fcm_sample_device_token_1234567890",
+  "platform": "ANDROID"
+}
+```
+
+---
+
+#### 40. Soft Delete Driver Account
+AnonymiSes personal profile fields and revokes active tokens while preserving legal/financial records (`wallets`, `wallet_transactions`, `payouts`, `bookings`, `driver_earnings`).
+- **Method & URL:** `DELETE {{base_url}}/api/driver/account`
+- **Headers:** `Authorization: Bearer {{auth_token}}`

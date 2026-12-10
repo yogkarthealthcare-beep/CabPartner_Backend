@@ -62,6 +62,33 @@ const DEFAULT_SETTINGS = [
     value: 'Booking {{booking_id}} is confirmed on {{app_name}}.',
     type: 'string',
     group: 'templates'
+  },
+  { key: 'kyc_name_match_threshold', value: '80', type: 'number', group: 'kyc' },
+  { key: 'require_transport_dl', value: 'true', type: 'boolean', group: 'kyc' },
+  { key: 'require_commercial_vehicle', value: 'true', type: 'boolean', group: 'kyc' },
+  { key: 'auto_approve_drivers', value: 'false', type: 'boolean', group: 'driver' },
+  { key: 'require_driver_subscription', value: 'false', type: 'boolean', group: 'driver' },
+  { key: 'min_payout_amount', value: '500', type: 'number', group: 'payout' },
+  { key: 'max_daily_payout_amount', value: '50000', type: 'number', group: 'payout' },
+  { key: 'driver_cancellation_penalty', value: '100', type: 'number', group: 'driver' },
+  { key: 'driver_cancellation_limit', value: '3', type: 'number', group: 'driver' },
+  {
+    key: 'vehicle_required_docs',
+    value: '["RC","PUC","INSURANCE","PERMIT","FITNESS"]',
+    type: 'json',
+    group: 'vehicle'
+  },
+  {
+    key: 'driver_approved_notification_title',
+    value: '{{app_name}} Account Approved',
+    type: 'string',
+    group: 'templates'
+  },
+  {
+    key: 'driver_approved_notification_body',
+    value: 'Congratulations! Your {{role_label_driver}} account on {{app_name}} is approved.',
+    type: 'string',
+    group: 'templates'
   }
 ];
 
@@ -80,10 +107,30 @@ const DEFAULT_ICONS = [
 ];
 
 const DEFAULT_VEHICLE_CATEGORIES = [
-  { name: 'Hatchback', seatingCapacity: 4, iconKey: 'vehicle_hatchback' },
-  { name: 'Sedan', seatingCapacity: 4, iconKey: 'vehicle_sedan' },
-  { name: 'SUV', seatingCapacity: 6, iconKey: 'vehicle_suv' },
-  { name: 'Tempo Traveller', seatingCapacity: 12, iconKey: 'vehicle_tempo_traveller' }
+  {
+    name: 'Hatchback',
+    seatingCapacity: 4,
+    iconKey: 'vehicle_hatchback',
+    requiredDocs: ['RC', 'PUC', 'INSURANCE']
+  },
+  {
+    name: 'Sedan',
+    seatingCapacity: 4,
+    iconKey: 'vehicle_sedan',
+    requiredDocs: ['RC', 'PUC', 'INSURANCE', 'PERMIT', 'FITNESS']
+  },
+  {
+    name: 'SUV',
+    seatingCapacity: 6,
+    iconKey: 'vehicle_suv',
+    requiredDocs: ['RC', 'PUC', 'INSURANCE', 'PERMIT', 'FITNESS']
+  },
+  {
+    name: 'Tempo Traveller',
+    seatingCapacity: 12,
+    iconKey: 'vehicle_tempo_traveller',
+    requiredDocs: ['RC', 'PUC', 'INSURANCE', 'PERMIT', 'FITNESS']
+  }
 ];
 
 const DEFAULT_QUICK_MESSAGES = [

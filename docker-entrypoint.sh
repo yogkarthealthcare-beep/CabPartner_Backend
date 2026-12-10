@@ -2,7 +2,7 @@
 set -e
 
 echo "[entrypoint] Running Prisma migrations..."
-node src/scripts/prismaWithEnv.js migrate deploy
+npm run prisma:deploy
 
 echo "[entrypoint] Running idempotent seed..."
 node prisma/seed.js

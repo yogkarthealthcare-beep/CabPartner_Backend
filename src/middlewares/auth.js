@@ -15,9 +15,16 @@ function extractBearerToken(req) {
 function authenticate({ allowRegistrationToken = false } = {}) {
   return async (req, _res, next) => {
     try {
+      if (env.apiKey.required) {
+        const providedKey = req.headers['x-api-key'];
+        if (!providedKey || providedKey !== env.apiKey.value) {
+          return next(new AppError('Invalid or missing X-API-Key header', 401, null, 'INVALID_API_KEY'));
+        }
+      }
+
       const token = extractBearerToken(req);
       if (!token) {
-        return next(new AppError('Authentication token is required', 401));
+        return next(new AppError('Authentication token is required', 401, null, 'AUTH_TOKEN_REQUIRED'));
       }
 
       const tokenHash = sha256(token);
@@ -67,8 +74,15 @@ function authenticate({ allowRegistrationToken = false } = {}) {
         const user = await prisma.user.findUnique({
           where: { id: payload.sub }
         });
-        if (!user) {
-          return next(new AppError('User account not found', 401));
+        if (!user || user.isDeleted) {
+          return next(
+            new AppError(
+              user?.isDeleted ? 'Driver account has been deleted' : 'User account not found',
+              401,
+              null,
+              user?.isDeleted ? 'ACCOUNT_DELETED' : 'USER_NOT_FOUND'
+            )
+          );
         }
         req.user = { ...user, tokenType: 'user' };
         return next();

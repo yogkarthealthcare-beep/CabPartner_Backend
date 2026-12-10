@@ -40,13 +40,32 @@ const env = {
   },
 
   kyc: {
-    mode: (process.env.KYC_MODE || 'mock').toLowerCase(),
+    mode: (process.env.KYC_MODE || 'MOCK').toUpperCase(),
     provider: (process.env.KYC_PROVIDER || 'surepass').toLowerCase(),
     surepassBaseUrl: process.env.SUREPASS_BASE_URL || '',
     surepassApiToken: process.env.SUREPASS_API_TOKEN || '',
+    webhookSecret: process.env.KYC_WEBHOOK_SECRET || '',
     digilockerBaseUrl: process.env.DIGILOCKER_BASE_URL || '',
     digilockerClientId: process.env.DIGILOCKER_CLIENT_ID || '',
     digilockerClientSecret: process.env.DIGILOCKER_CLIENT_SECRET || ''
+  },
+
+  apiKey: {
+    required: String(process.env.REQUIRE_API_KEY || 'false').toLowerCase() === 'true',
+    value: process.env.X_API_KEY || ''
+  },
+
+  fcm: {
+    mode: (process.env.FCM_MODE || 'mock').toLowerCase(),
+    baseUrl: process.env.FCM_BASE_URL || 'https://fcm.googleapis.com/fcm/send',
+    serverKey: process.env.FCM_SERVER_KEY || ''
+  },
+
+  demo: {
+    enableEndpoints: String(process.env.ENABLE_DEMO_ENDPOINTS || 'false').toLowerCase() === 'true',
+    demoOtpEnabled: String(process.env.DEMO_OTP_ENABLED || 'false').toLowerCase() === 'true',
+    driverMobile: process.env.DEMO_DRIVER_MOBILE || '9999900001',
+    driverOtp: process.env.DEMO_DRIVER_OTP || '123456'
   },
 
   payment: {
