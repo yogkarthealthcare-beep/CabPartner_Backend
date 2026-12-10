@@ -34,6 +34,12 @@ enum DocumentStatus {
 }
 
 enum BookingStatus {
+  DRAFT
+  PUBLISHED
+  DRIVER_APPROVED
+  CONFIRMED
+  CANCELLED
+  COMPLETED
   open
   chatStarted
   negotiating
@@ -42,6 +48,18 @@ enum BookingStatus {
   started
   completed
   cancelled
+}
+
+enum DriverApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum ChatSenderRole {
+  USER
+  DRIVER
+  ADMIN
 }
 
 enum PaymentStatus {
@@ -54,6 +72,28 @@ enum PaymentStatus {
 enum WalletTransactionType {
   credit
   debit
+  CREDIT
+  DEBIT
+}
+
+enum WalletStatus {
+  ACTIVE
+  FROZEN
+}
+
+enum WalletTransactionCategory {
+  ADD_MONEY
+  BOOKING_PAYMENT
+  BOOKING_REFUND
+  COMMISSION_DEBIT
+  COMMISSION_CREDIT
+  ADJUSTMENT
+}
+
+enum WalletTransactionStatus {
+  SUCCESS
+  PENDING
+  FAILED
 }
 
 enum PayoutStatus {
@@ -91,6 +131,7 @@ model User {
   driverChats        Chat[]             @relation("ChatDriver")
   sentMessages       Message[]
   wallet             Wallet?
+  walletTransactions WalletTransaction[]
   payouts            Payout[]
   subscriptions      Subscription[]
   notifications      Notification[]
@@ -111,6 +152,10 @@ model AdminUser {
   isActive     Boolean  @default(true)
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
+
+  createdBookings    Booking[]           @relation("BookingAdminCreator")
+  wallet             Wallet?
+  walletTransactions WalletTransaction[]
 
   @@map("admin_users")
 }
@@ -230,46 +275,71 @@ model VerificationLog {
 
 model Booking {
   id                 String        @id @default(uuid())
-  creatorId          String
-  tripType           String
-  pickupState        String
-  pickupCity         String
-  pickupAddress      String
-  dropState          String
-  dropCity           String
-  dropAddress        String
-  pickupDate         DateTime
-  vehicleCategoryId  String
-  passengers         Int
+  bookingCode        String?       @unique
+  creatorId          String?
+  adminCreatorId     String?
+  cabPartnerName     String?
+  tripType           String?
+  daysCount          Int?
+  dropDate           DateTime?
+  pickupState        String?
+  pickupCity         String?
+  pickupAddress      String?
+  dropState          String?
+  dropCity           String?
+  dropAddress        String?
+  pickupDate         DateTime?
+  bookingTime        String?
+  returnDate         DateTime?
+  vehicleCategoryId  String?
+  vehicleType        String?
+  selectedVehicles   Json?
+  passengers         Int?
+  luggageCount       Int?
   luggageDetails     String?
-  bookingAmount      Decimal       @db.Decimal(12, 2)
-  pickupCommission   Decimal       @db.Decimal(12, 2)
-  paymentTerms       String?
-  customerName       String
-  customerPhone      String
-  assignedDriverId   String?
-  status             BookingStatus @default(open)
+  acRequired         Boolean       @default(true)
+  bookingAmount      Decimal?      @db.Decimal(12, 2)
+  pickupCommission   Decimal?      @db.Decimal(12, 2)
+  suggestedFare      Decimal?      @db.Decimal(12, 2)
+  paymentTerms       Json?
+  customerName       String?
+  customerPhone      String?
+  assignedDriverId     String?
+  driverApprovalStatus DriverApprovalStatus @default(PENDING)
+  driverApprovedAt     DateTime?
+  driverApprovedBy     String?
+  currentStage         Int                  @default(1)
+  status             BookingStatus @default(DRAFT)
+  publishedAt        DateTime?
+  refundedAmount     Decimal       @default(0) @db.Decimal(12, 2)
+  refundStatus       String?
   cancellationReason String?
   startedAt          DateTime?
   completedAt        DateTime?
   createdAt          DateTime      @default(now())
   updatedAt          DateTime      @updatedAt
 
-  creator            User                @relation("BookingCreator", fields: [creatorId], references: [id])
+  creator            User?               @relation("BookingCreator", fields: [creatorId], references: [id])
+  adminCreator       AdminUser?          @relation("BookingAdminCreator", fields: [adminCreatorId], references: [id])
   assignedDriver     User?               @relation("BookingDriver", fields: [assignedDriverId], references: [id])
-  vehicleCategory    VehicleCategory     @relation(fields: [vehicleCategoryId], references: [id])
+  vehicleCategory    VehicleCategory?    @relation(fields: [vehicleCategoryId], references: [id])
   negotiations       Negotiation[]
   agreements         Agreement[]
   chats              Chat[]
+  bookingChatMessages BookingChatMessage[]
   payments           Payment[]
   walletTransactions WalletTransaction[]
   savedBy            SavedBooking[]
 
   @@index([status])
+  @@index([tripType])
+  @@index([vehicleType])
+  @@index([currentStage])
   @@index([pickupCity])
   @@index([dropCity])
   @@index([pickupDate])
   @@index([creatorId])
+  @@index([adminCreatorId])
   @@index([assignedDriverId])
   @@map("bookings")
 }
@@ -368,33 +438,56 @@ model Payment {
 }
 
 model Wallet {
-  id        String   @id @default(uuid())
-  userId    String   @unique
-  balance   Decimal  @default(0) @db.Decimal(12, 2)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id          String       @id @default(uuid())
+  userId      String?      @unique
+  adminUserId String?      @unique
+  balance     Decimal      @default(0) @db.Decimal(12, 2)
+  currency    String       @default("INR")
+  status      WalletStatus @default(ACTIVE)
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
 
-  user         User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user         User?               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  adminUser    AdminUser?          @relation(fields: [adminUserId], references: [id], onDelete: Cascade)
   transactions WalletTransaction[]
 
   @@map("wallets")
 }
 
 model WalletTransaction {
-  id          String                @id @default(uuid())
-  walletId    String
-  type        WalletTransactionType
-  amount      Decimal               @db.Decimal(12, 2)
-  bookingId   String?
-  description String?
-  createdAt   DateTime              @default(now())
-  updatedAt   DateTime              @updatedAt
+  id                 String                    @id @default(uuid())
+  transactionId      String?                   @unique
+  walletId           String
+  userId             String?
+  adminUserId        String?
+  bookingId          String?
+  type               WalletTransactionType
+  category           WalletTransactionCategory @default(ADJUSTMENT)
+  amount             Decimal                   @db.Decimal(12, 2)
+  balanceBefore      Decimal                   @default(0) @db.Decimal(12, 2)
+  balanceAfter       Decimal                   @default(0) @db.Decimal(12, 2)
+  counterpartyName   String                    @default("System")
+  counterpartyId     String?
+  paymentMethod      String?
+  gatewayReferenceId String?                   @unique
+  idempotencyKey     String?                   @unique
+  status             WalletTransactionStatus   @default(SUCCESS)
+  description        String?
+  createdAt          DateTime                  @default(now())
+  updatedAt          DateTime                  @updatedAt
 
-  wallet  Wallet   @relation(fields: [walletId], references: [id], onDelete: Cascade)
-  booking Booking? @relation(fields: [bookingId], references: [id])
+  wallet    Wallet     @relation(fields: [walletId], references: [id], onDelete: Cascade)
+  user      User?      @relation(fields: [userId], references: [id], onDelete: SetNull)
+  adminUser AdminUser? @relation(fields: [adminUserId], references: [id], onDelete: SetNull)
+  booking   Booking?   @relation(fields: [bookingId], references: [id], onDelete: SetNull)
 
   @@index([walletId])
+  @@index([userId])
+  @@index([adminUserId])
   @@index([bookingId])
+  @@index([type])
+  @@index([category])
+  @@index([createdAt])
   @@map("wallet_transactions")
 }
 
@@ -489,4 +582,39 @@ model RevokedToken {
 
   @@index([expiresAt])
   @@map("revoked_tokens")
+}
+
+model QuickMessageTemplate {
+  id               String   @id @default(uuid())
+  key              String   @unique
+  messageText      String
+  suggestedReplies Json
+  sortOrder        Int      @default(1)
+  isActive         Boolean  @default(true)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@index([isActive, sortOrder])
+  @@map("quick_message_templates")
+}
+
+model BookingChatMessage {
+  id               String         @id @default(uuid())
+  bookingId        String
+  senderId         String
+  senderRole       ChatSenderRole
+  recipientId      String?
+  messageText      String
+  isQuickMessage   Boolean        @default(false)
+  quickMessageKey  String?
+  suggestedReplies Json?
+  readAt           DateTime?
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@index([bookingId, createdAt])
+  @@index([senderId])
+  @@map("booking_chat_messages")
 }

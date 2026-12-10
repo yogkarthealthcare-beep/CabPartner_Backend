@@ -1,0 +1,1432 @@
+{
+  "info": {
+    "_postman_id": "f3a1b9c2-7d4e-4b8a-9c12-6e5f4d3c2b1a",
+    "name": "CabPartner_Backend API",
+    "description": "Postman Collection for CabPartner_Backend (System/Static, App Config, User/Admin Auth, 6-Stage Bookings, Wallet Ledger, and Booking-Linked Driver Chat).",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "https://cabapi.yogteck.com",
+      "type": "string"
+    },
+    {
+      "key": "auth_token",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "reg_token",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "x_api_key",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "mock_otp",
+      "value": "123456",
+      "type": "string"
+    },
+    {
+      "key": "booking_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "transaction_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "user_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "next_cursor",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "driver_id",
+      "value": "",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "System & Static",
+      "item": [
+        {
+          "name": "Health Check",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/health",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "health"
+              ]
+            },
+            "description": "Checks API health, uptime, and PostgreSQL connectivity."
+          },
+          "response": []
+        },
+        {
+          "name": "Serve Uploaded Static File",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/uploads/:subdir/:filename",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "uploads",
+                ":subdir",
+                ":filename"
+              ],
+              "variable": [
+                {
+                  "key": "subdir",
+                  "value": "icons",
+                  "description": "Subdirectory (icons, documents, vehicles, temp)"
+                },
+                {
+                  "key": "filename",
+                  "value": "app_logo.svg",
+                  "description": "Filename inside the upload subdirectory"
+                }
+              ]
+            },
+            "description": "Serves static uploaded files such as seeded icons."
+          },
+          "response": []
+        },
+        {
+          "name": "Admin Panel Placeholder",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/admin-panel",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "admin-panel"
+              ]
+            },
+            "description": "Serves static admin panel HTML placeholder."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "App Configuration",
+      "item": [
+        {
+          "name": "Get App Config",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/app/config",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "app",
+                "config"
+              ]
+            },
+            "description": "Public endpoint returning dynamic branding, role labels, icons, date/time formats, timezone, currency symbol, and support contact."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Authentication (App Users)",
+      "item": [
+        {
+          "name": "Send OTP",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const json = pm.response.json();",
+                  "if (json && json.success && json.data && json.data.mockOtp) {",
+                  "  pm.environment.set(\"mock_otp\", json.data.mockOtp);",
+                  "  pm.collectionVariables.set(\"mock_otp\", json.data.mockOtp);",
+                  "  console.log(\"Saved mock OTP to {{mock_otp}}\");",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"countryCode\": \"+91\",\n  \"phone\": \"9876543210\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/auth/send-otp",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "send-otp"
+              ]
+            },
+            "description": "Generates and sends a 6-digit OTP (valid for 5 minutes, max 3 verification attempts)."
+          },
+          "response": []
+        },
+        {
+          "name": "Verify OTP",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const json = pm.response.json();",
+                  "if (json && json.success && json.data && json.data.token) {",
+                  "  if (json.data.isNewUser === true) {",
+                  "    pm.environment.set(\"reg_token\", json.data.token);",
+                  "    pm.collectionVariables.set(\"reg_token\", json.data.token);",
+                  "    console.log(\"Saved registration token to {{reg_token}}\");",
+                  "  } else {",
+                  "    pm.environment.set(\"auth_token\", json.data.token);",
+                  "    pm.collectionVariables.set(\"auth_token\", json.data.token);",
+                  "    console.log(\"Saved access token to {{auth_token}}\");",
+                  "  }",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"countryCode\": \"+91\",\n  \"phone\": \"9876543210\",\n  \"otp\": \"{{mock_otp}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/auth/verify-otp",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "verify-otp"
+              ]
+            },
+            "description": "Verifies OTP and returns either a short-lived registration token (isNewUser: true) or full access token (isNewUser: false)."
+          },
+          "response": []
+        },
+        {
+          "name": "Register User",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const json = pm.response.json();",
+                  "if (json && json.success && json.data && json.data.token) {",
+                  "  pm.environment.set(\"auth_token\", json.data.token);",
+                  "  pm.collectionVariables.set(\"auth_token\", json.data.token);",
+                  "  console.log(\"Saved user access token to {{auth_token}}\");",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{reg_token}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"role\": \"driver\",\n  \"name\": \"Amit Verma\",\n  \"documents\": [\n    {\n      \"docType\": \"aadhaar\",\n      \"docNumber\": \"123456789012\",\n      \"fileUrl\": \"/uploads/documents/aadhaar-front.jpg\",\n      \"consentGiven\": true\n    },\n    {\n      \"docType\": \"pan\",\n      \"docNumber\": \"ABCDE1234F\",\n      \"fileUrl\": \"/uploads/documents/pan-card.jpg\",\n      \"consentGiven\": true\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/auth/register",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "register"
+              ]
+            },
+            "description": "Completes registration for travelAgent or driver using the registration token from Verify OTP."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Current Profile (Me)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/v1/auth/me",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "me"
+              ]
+            },
+            "description": "Returns the authenticated user or admin profile along with dynamic roleLabel."
+          },
+          "response": []
+        },
+        {
+          "name": "Logout",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/v1/auth/logout",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "logout"
+              ]
+            },
+            "description": "Revokes the current JWT token in revoked_tokens."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Admin Authentication",
+      "item": [
+        {
+          "name": "Admin Login",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const json = pm.response.json();",
+                  "if (json && json.success && json.data && json.data.token) {",
+                  "  pm.environment.set(\"auth_token\", json.data.token);",
+                  "  pm.collectionVariables.set(\"auth_token\", json.data.token);",
+                  "  console.log(\"Saved admin access token to {{auth_token}}\");",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"admin@cabpartner.com\",\n  \"password\": \"ChangeMe@12345\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/admin/auth/login",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "auth",
+                "login"
+              ]
+            },
+            "description": "Authenticates an active admin_users account with email and password."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "6-Stage Bookings",
+      "item": [
+        {
+          "name": "Estimate Pricing (Stage 5 Helper)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"trip_type\": \"ONE_WAY\",\n  \"pickup_state\": \"Delhi NCR\",\n  \"pickup_city\": \"New Delhi\",\n  \"drop_state\": \"Punjab\",\n  \"drop_city\": \"Chandigarh\",\n  \"vehicle_type\": \"ERTIGA\",\n  \"selected_vehicles\": [\n    \"SEDAN\",\n    \"ERTIGA\"\n  ],\n  \"luggage_count\": 3,\n  \"ac_required\": \"AC\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/bookings/estimate-pricing",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "bookings",
+                "estimate-pricing"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Create Full 6-Stage Booking (Publish)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const json = pm.response.json();",
+                  "if (json && json.success && json.data && json.data.booking && json.data.booking.id) {",
+                  "  pm.environment.set(\"booking_id\", json.data.booking.id);",
+                  "  pm.collectionVariables.set(\"booking_id\", json.data.booking.id);",
+                  "  console.log(\"Saved booking_id:\", json.data.booking.id);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"cab_partner_name\": \"Sharma Travels\",\n  \"trip_type\": \"ONE_WAY\",\n  \"pickup_state\": \"Delhi NCR\",\n  \"pickup_city\": \"New Delhi\",\n  \"pickup_address\": \"Terminal 3, IGI Airport, New Delhi\",\n  \"drop_state\": \"Punjab\",\n  \"drop_city\": \"Chandigarh\",\n  \"drop_address\": \"Sector 17 Bus Stand, Chandigarh\",\n  \"booking_date\": \"2026-12-15\",\n  \"booking_time\": \"09:30\",\n  \"vehicle_type\": \"ERTIGA\",\n  \"selected_vehicles\": [\n    \"SEDAN\",\n    \"ERTIGA\"\n  ],\n  \"passengers\": 4,\n  \"luggage_count\": 3,\n  \"luggage_notes\": \"2 large suitcases + 1 cabin bag\",\n  \"ac_required\": \"AC\",\n  \"total_booking_amount\": 4800,\n  \"pickup_commission\": 500,\n  \"payment_terms\": {\n    \"mode\": \"SPLIT\",\n    \"advance_percent\": 20,\n    \"balance_timing\": \"AT_PICKUP\",\n    \"description\": \"20% advance on confirmation, remaining 80% at pickup\"\n  },\n  \"customer_name\": \"Rohan Mehta\",\n  \"customer_phone\": \"9811223344\",\n  \"publish\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/bookings",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "bookings"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Create Booking Draft (Stage 1)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const json = pm.response.json();",
+                  "if (json && json.success && json.data && json.data.booking && json.data.booking.id) {",
+                  "  pm.environment.set(\"booking_id\", json.data.booking.id);",
+                  "  pm.collectionVariables.set(\"booking_id\", json.data.booking.id);",
+                  "  console.log(\"Saved booking_id:\", json.data.booking.id);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"trip_type\": \"MULTI_DAY\",\n  \"days_count\": 3,\n  \"stage\": 1\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/bookings/draft",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "bookings",
+                "draft"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Update Booking Stage (PATCH Stage 2)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"stage\": 2,\n  \"pickup_state\": \"Delhi NCR\",\n  \"pickup_city\": \"Noida\",\n  \"pickup_address\": \"Sector 62 Metro Station, Noida\",\n  \"drop_state\": \"Uttar Pradesh\",\n  \"drop_city\": \"Agra\",\n  \"drop_address\": \"Taj East Gate, Agra\",\n  \"booking_date\": \"2026-12-20\",\n  \"booking_time\": \"07:00\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/bookings/{{booking_id}}/stage",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "bookings",
+                "{{booking_id}}",
+                "stage"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Update Booking (PUT Stages 3-5)",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"stage\": 5,\n  \"vehicle_type\": \"INNOVA\",\n  \"selected_vehicles\": [\n    \"ERTIGA\",\n    \"INNOVA\"\n  ],\n  \"passengers\": 6,\n  \"luggage_count\": 5,\n  \"luggage_notes\": \"5 bags\",\n  \"ac_required\": true,\n  \"total_booking_amount\": 12500,\n  \"pickup_commission\": 1250,\n  \"payment_terms\": \"30% advance, 70% at pickup\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/bookings/{{booking_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "bookings",
+                "{{booking_id}}"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Publish Draft Booking (Stage 6)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/bookings/{{booking_id}}/publish",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "bookings",
+                "{{booking_id}}",
+                "publish"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "List & Search Bookings",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/bookings?page=1&limit=20&status=PUBLISHED",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "bookings"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "20"
+                },
+                {
+                  "key": "status",
+                  "value": "PUBLISHED"
+                },
+                {
+                  "key": "trip_type",
+                  "value": "ONE_WAY",
+                  "disabled": true
+                },
+                {
+                  "key": "vehicle_type",
+                  "value": "ERTIGA",
+                  "disabled": true
+                },
+                {
+                  "key": "ac_required",
+                  "value": "AC",
+                  "disabled": true
+                },
+                {
+                  "key": "pickup_city",
+                  "value": "Delhi",
+                  "disabled": true
+                },
+                {
+                  "key": "drop_city",
+                  "value": "Chandigarh",
+                  "disabled": true
+                },
+                {
+                  "key": "booking_date",
+                  "value": "2026-12-15",
+                  "disabled": true
+                },
+                {
+                  "key": "search",
+                  "value": "Airport",
+                  "disabled": true
+                },
+                {
+                  "key": "cursor",
+                  "value": "{{next_cursor}}",
+                  "disabled": true
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const json = pm.response.json();",
+                  "if (json && json.success && json.data && json.data.pagination && json.data.pagination.next_cursor) {",
+                  "  pm.environment.set(\"next_cursor\", json.data.pagination.next_cursor);",
+                  "  pm.collectionVariables.set(\"next_cursor\", json.data.pagination.next_cursor);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Booking By ID or Code",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/bookings/{{booking_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "bookings",
+                "{{booking_id}}"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "My Posted Bookings (5 Status Tabs - 20/page)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const json = pm.response.json();",
+                  "if (json && json.success && json.data && json.data.pagination && json.data.pagination.next_cursor) {",
+                  "  pm.environment.set(\"next_cursor\", json.data.pagination.next_cursor);",
+                  "  pm.collectionVariables.set(\"next_cursor\", json.data.pagination.next_cursor);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/bookings/my-posted?status=ALL&page=1&limit=20",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "bookings",
+                "my-posted"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "ALL",
+                  "description": "ALL | OPEN | CONFIRMED | COMPLETED | CANCELLED"
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "20"
+                },
+                {
+                  "key": "cursor",
+                  "value": "{{next_cursor}}",
+                  "disabled": true
+                },
+                {
+                  "key": "trip_type",
+                  "value": "ONE_WAY",
+                  "disabled": true
+                },
+                {
+                  "key": "vehicle_type",
+                  "value": "ERTIGA",
+                  "disabled": true
+                },
+                {
+                  "key": "booking_date",
+                  "value": "2026-12-15",
+                  "disabled": true
+                },
+                {
+                  "key": "search",
+                  "value": "Airport",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Returns authenticated user posted/assigned bookings with 5 status filter tabs and 20-record chunk pagination (page=2 or cursor={{next_cursor}} for records 21-40)."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Wallet & Transaction Ledger",
+      "item": [
+        {
+          "name": "Get My Wallet Balance & Summary",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/wallet",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "wallet"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Admin Lookup Wallet by User ID",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/wallet/{{user_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "wallet",
+                "{{user_id}}"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Add Money to Wallet (CREDIT)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const json = pm.response.json();",
+                  "if (json && json.success && json.data && json.data.transaction && json.data.transaction.transaction_id) {",
+                  "  pm.environment.set(\"transaction_id\", json.data.transaction.transaction_id);",
+                  "  pm.collectionVariables.set(\"transaction_id\", json.data.transaction.transaction_id);",
+                  "  console.log(\"Saved transaction_id:\", json.data.transaction.transaction_id);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amount\": 5000,\n  \"payment_method\": \"UPI\",\n  \"gateway_reference_id\": \"pay_Rzp1234567890\",\n  \"counterparty_name\": \"HDFC UPI Top-up\",\n  \"description\": \"Wallet top-up for upcoming cab bookings\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/wallet/add-money",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "wallet",
+                "add-money"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Debit / Pay from Wallet (DEBIT)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const json = pm.response.json();",
+                  "if (json && json.success && json.data && json.data.transaction && json.data.transaction.transaction_id) {",
+                  "  pm.environment.set(\"transaction_id\", json.data.transaction.transaction_id);",
+                  "  pm.collectionVariables.set(\"transaction_id\", json.data.transaction.transaction_id);",
+                  "  console.log(\"Saved transaction_id:\", json.data.transaction.transaction_id);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amount\": 1200,\n  \"counterparty_name\": \"Ramesh Kumar (Driver)\",\n  \"booking_id\": \"{{booking_id}}\",\n  \"category\": \"BOOKING_PAYMENT\",\n  \"description\": \"Advance payment for cab booking\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/wallet/debit",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "wallet",
+                "debit"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Refund Booking to Wallet (CREDIT)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const json = pm.response.json();",
+                  "if (json && json.success && json.data && json.data.transaction && json.data.transaction.transaction_id) {",
+                  "  pm.environment.set(\"transaction_id\", json.data.transaction.transaction_id);",
+                  "  pm.collectionVariables.set(\"transaction_id\", json.data.transaction.transaction_id);",
+                  "  console.log(\"Saved transaction_id:\", json.data.transaction.transaction_id);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"booking_id\": \"{{booking_id}}\",\n  \"amount\": 1200,\n  \"counterparty_name\": \"Sharma Travels Refund\",\n  \"reason\": \"Trip cancelled prior to pickup\",\n  \"idempotency_key\": \"refund-{{booking_id}}-01\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/wallet/refund",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "wallet",
+                "refund"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "List & Filter Wallet Transactions",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/wallet/transactions?page=1&limit=20",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "wallet",
+                "transactions"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "20"
+                },
+                {
+                  "key": "type",
+                  "value": "DEBIT",
+                  "disabled": true
+                },
+                {
+                  "key": "category",
+                  "value": "BOOKING_PAYMENT",
+                  "disabled": true
+                },
+                {
+                  "key": "booking_id",
+                  "value": "{{booking_id}}",
+                  "disabled": true
+                },
+                {
+                  "key": "from_date",
+                  "value": "2026-12-01",
+                  "disabled": true
+                },
+                {
+                  "key": "to_date",
+                  "value": "2026-12-31",
+                  "disabled": true
+                },
+                {
+                  "key": "search",
+                  "value": "Ramesh",
+                  "disabled": true
+                },
+                {
+                  "key": "cursor",
+                  "value": "{{next_cursor}}",
+                  "disabled": true
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const json = pm.response.json();",
+                  "if (json && json.success && json.data && json.data.pagination && json.data.pagination.next_cursor) {",
+                  "  pm.environment.set(\"next_cursor\", json.data.pagination.next_cursor);",
+                  "  pm.collectionVariables.set(\"next_cursor\", json.data.pagination.next_cursor);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Transaction Receipt by ID",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/wallet/transactions/{{transaction_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "wallet",
+                "transactions",
+                "{{transaction_id}}"
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Booking Chat & Quick Replies",
+      "item": [
+        {
+          "name": "Approve Driver for Booking (Admin Helper)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"driver_id\": \"{{driver_id}}\",\n  \"approval_status\": \"APPROVED\",\n  \"confirm_booking\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/bookings/{{booking_id}}/approve-driver",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "bookings",
+                "{{booking_id}}",
+                "approve-driver"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Get Booking Chat Options & Quick Templates",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/bookings/{{booking_id}}/chat/options",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "bookings",
+                "{{booking_id}}",
+                "chat",
+                "options"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Get Global Quick Message Options",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/chat/quick-options?booking_id={{booking_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "chat",
+                "quick-options"
+              ],
+              "query": [
+                {
+                  "key": "booking_id",
+                  "value": "{{booking_id}}"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Get Booking Chat Messages (20/page)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/bookings/{{booking_id}}/chat/messages?page=1&limit=20",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "bookings",
+                "{{booking_id}}",
+                "chat",
+                "messages"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "20"
+                },
+                {
+                  "key": "cursor",
+                  "value": "{{next_cursor}}",
+                  "disabled": true
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Send Quick Message (Reaching Shortly)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"quick_message_key\": \"REACHING_SHORTLY\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/bookings/{{booking_id}}/chat/messages",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "bookings",
+                "{{booking_id}}",
+                "chat",
+                "messages"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Send Custom or Quick-Reply Chat Message",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"selected_reply_text\": \"Okay, waiting at pickup point.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/bookings/{{booking_id}}/chat/messages",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "bookings",
+                "{{booking_id}}",
+                "chat",
+                "messages"
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
+    }
+  ]
+}

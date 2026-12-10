@@ -9,6 +9,13 @@ const { apiLimiter } = require('./src/middlewares/rateLimiter');
 const { notFoundHandler, errorHandler } = require('./src/middlewares/errorHandler');
 const { sendSuccess } = require('./src/utils/response');
 const apiV1Routes = require('./src/routes');
+const bookingRoutes = require('./src/routes/app/booking.routes');
+const walletRoutes = require('./src/routes/app/wallet.routes');
+const chatRoutes = require('./src/routes/app/chat.routes');
+const bookingController = require('./src/controllers/booking.controller');
+const validate = require('./src/middlewares/validate');
+const { authenticate, authorizeRoles } = require('./src/middlewares/auth');
+const { myPostedBookingsQuerySchema } = require('./src/validators/booking.validator');
 
 // Ensure upload directories exist on app initialization
 ensureUploadDirs();
@@ -54,7 +61,18 @@ app.get('/health', async (_req, res, next) => {
   }
 });
 
-// Versioned API routes
+// Versioned API routes (/api/v1) and direct /api/bookings, /api/my-posted-bookings & /api/wallet aliases
+app.use('/api/bookings', apiLimiter, bookingRoutes);
+app.get(
+  '/api/my-posted-bookings',
+  apiLimiter,
+  authenticate(),
+  authorizeRoles('travelAgent', 'driver', 'admin'),
+  validate({ query: myPostedBookingsQuerySchema }),
+  bookingController.getMyPostedBookings
+);
+app.use('/api/wallet', apiLimiter, walletRoutes);
+app.use('/api/chat', apiLimiter, chatRoutes);
 app.use('/api/v1', apiLimiter, apiV1Routes);
 
 // 404 & Global Error Handler

@@ -86,6 +86,49 @@ const DEFAULT_VEHICLE_CATEGORIES = [
   { name: 'Tempo Traveller', seatingCapacity: 12, iconKey: 'vehicle_tempo_traveller' }
 ];
 
+const DEFAULT_QUICK_MESSAGES = [
+  {
+    key: 'REACHING_SHORTLY',
+    messageText: 'Reaching your pickup location shortly.',
+    suggestedReplies: [
+      'Okay, waiting at pickup point.',
+      'Please call on arrival.',
+      'Take your time, no rush.'
+    ],
+    sortOrder: 1
+  },
+  {
+    key: 'HEAVY_TRAFFIC',
+    messageText: 'Heavy traffic on the way, it will take a little extra time.',
+    suggestedReplies: [
+      'Okay, thanks for the update.',
+      'How many minutes will it take?',
+      "No problem, I'm waiting."
+    ],
+    sortOrder: 2
+  },
+  {
+    key: 'WAIT_AT_PICKUP',
+    messageText: 'Please wait at your pickup location, I am on my way.',
+    suggestedReplies: [
+      'Sure, staying right here.',
+      'Sharing my live spot now.',
+      'Okay, see you soon.'
+    ],
+    sortOrder: 3
+  },
+  {
+    key: 'ARRIVED_AT_PICKUP',
+    messageText: 'I have arrived at the pickup point.',
+    suggestedReplies: [
+      'Coming down now.',
+      'On my way to the cab.',
+      'Please wait 2 minutes.'
+    ],
+    sortOrder: 4
+  }
+];
+
 function ensureDefaultIconFiles() {
   const baseUploadDir = path.resolve(process.cwd(), process.env.UPLOAD_BASE_DIR || 'uploads');
   const iconsDir = path.join(baseUploadDir, 'icons');
@@ -129,6 +172,20 @@ async function runSeed() {
       where: { name: category.name },
       update: {},
       create: category
+    });
+  }
+
+  for (const tpl of DEFAULT_QUICK_MESSAGES) {
+    await prisma.quickMessageTemplate.upsert({
+      where: { key: tpl.key },
+      update: {},
+      create: {
+        key: tpl.key,
+        messageText: tpl.messageText,
+        suggestedReplies: tpl.suggestedReplies,
+        sortOrder: tpl.sortOrder,
+        isActive: true
+      }
     });
   }
 
