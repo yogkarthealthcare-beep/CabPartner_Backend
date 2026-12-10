@@ -1,0 +1,346 @@
+const bcrypt = require('bcrypt');
+const jwt = require('jsonwebtoken');
+const env = require('../config/env');
+const prisma = require('../config/database');
+const AppError = require('../utils/AppError');
+const {
+  encrypt,
+  sha256,
+  generateNumericOtp,
+  maskAadhaar,
+  maskDocumentNumber
+} = require('../utils/crypto');
+const settingsService = require('./settings.service');
+const smsService = require('./sms.service');
+
+function signUserToken(user) {
+  return jwt.sign(
+    {
+      sub: user.id,
+      role: user.role,
+      tokenType: 'user'
+    },
+    env.jwt.secret,
+    { expiresIn: env.jwt.expiresIn }
+  );
+}
+
+function signRegistrationToken({ countryCode, phone }) {
+  return jwt.sign(
+    {
+      countryCode,
+      phone,
+      tokenType: 'registration'
+    },
+    env.jwt.secret,
+    { expiresIn: env.jwt.regExpiresIn }
+  );
+}
+
+function signAdminToken(admin) {
+  return jwt.sign(
+    {
+      sub: admin.id,
+      role: 'admin',
+      tokenType: 'admin'
+    },
+    env.jwt.secret,
+    { expiresIn: env.jwt.adminExpiresIn }
+  );
+}
+
+function normalizePhoneInput(countryCode, phone) {
+  const cc = String(countryCode).trim().startsWith('+')
+    ? String(countryCode).trim()
+    : `+${String(countryCode).trim()}`;
+  const cleanedPhone = String(phone).trim().replace(/\s+/g, '');
+  return { countryCode: cc, phone: cleanedPhone };
+}
+
+async function sendOtp({ countryCode, phone }) {
+  const normalized = normalizePhoneInput(countryCode, phone);
+  const otp = generateNumericOtp(6);
+  const otpHash = await bcrypt.hash(otp, 10);
+  const expiresAt = new Date(Date.now() + env.otp.expiryMinutes * 60 * 1000);
+
+  await prisma.$transaction(async (tx) => {
+    await tx.otp.updateMany({
+      where: {
+        countryCode: normalized.countryCode,
+        phone: normalized.phone,
+        isUsed: false
+      },
+      data: { isUsed: true }
+    });
+
+    await tx.otp.create({
+      data: {
+        countryCode: normalized.countryCode,
+        phone: normalized.phone,
+        otpHash,
+        expiresAt,
+        attempts: 0,
+        isUsed: false
+      }
+    });
+  });
+
+  const smsText = await settingsService.renderTemplate(
+    'otp_sms_template',
+    { otp },
+    {
+      isKey: true,
+      fallbackTemplate: 'Your {{app_name}} OTP is {{otp}}. Valid for 5 minutes.'
+    }
+  );
+
+  await smsService.sendOtpSms({
+    countryCode: normalized.countryCode,
+    phone: normalized.phone,
+    message: smsText,
+    otp
+  });
+
+  const result = {
+    countryCode: normalized.countryCode,
+    phone: normalized.phone,
+    expiresInSeconds: env.otp.expiryMinutes * 60
+  };
+
+  if (env.otp.mode === 'mock' && !env.isProd) {
+    result.mockOtp = otp;
+  }
+
+  return result;
+}
+
+async function verifyOtp({ countryCode, phone, otp }) {
+  const normalized = normalizePhoneInput(countryCode, phone);
+
+  const otpRecord = await prisma.otp.findFirst({
+    where: {
+      countryCode: normalized.countryCode,
+      phone: normalized.phone,
+      isUsed: false
+    },
+    orderBy: { createdAt: 'desc' }
+  });
+
+  if (!otpRecord) {
+    throw new AppError('No active OTP found. Please request a new OTP.', 400);
+  }
+
+  if (otpRecord.expiresAt < new Date()) {
+    await prisma.otp.update({
+      where: { id: otpRecord.id },
+      data: { isUsed: true }
+    });
+    throw new AppError('OTP has expired. Please request a new OTP.', 400);
+  }
+
+  if (otpRecord.attempts >= env.otp.maxAttempts) {
+    await prisma.otp.update({
+      where: { id: otpRecord.id },
+      data: { isUsed: true }
+    });
+    throw new AppError('Maximum OTP attempts exceeded. Please request a new OTP.', 400);
+  }
+
+  const isMatch = await bcrypt.compare(String(otp), otpRecord.otpHash);
+  if (!isMatch) {
+    const nextAttempts = otpRecord.attempts + 1;
+    await prisma.otp.update({
+      where: { id: otpRecord.id },
+      data: {
+        attempts: nextAttempts,
+        isUsed: nextAttempts >= env.otp.maxAttempts
+      }
+    });
+    const remaining = Math.max(0, env.otp.maxAttempts - nextAttempts);
+    throw new AppError(
+      remaining > 0
+        ? `Invalid OTP. ${remaining} attempt(s) remaining.`
+        : 'Invalid OTP. Maximum attempts exceeded.',
+      400
+    );
+  }
+
+  await prisma.otp.update({
+    where: { id: otpRecord.id },
+    data: { isUsed: true }
+  });
+
+  const user = await prisma.user.findUnique({
+    where: {
+      countryCode_phone: {
+        countryCode: normalized.countryCode,
+        phone: normalized.phone
+      }
+    }
+  });
+
+  if (!user) {
+    const registrationToken = signRegistrationToken(normalized);
+    return {
+      isNewUser: true,
+      token: registrationToken,
+      user: null
+    };
+  }
+
+  const token = signUserToken(user);
+  const roleLabel = await settingsService.getRoleLabel(user.role);
+
+  return {
+    isNewUser: false,
+    token,
+    user: {
+      ...user,
+      roleLabel
+    }
+  };
+}
+
+async function registerUser({ countryCode, phone, role, name, documents = [] }) {
+  const existing = await prisma.user.findUnique({
+    where: {
+      countryCode_phone: { countryCode, phone }
+    }
+  });
+
+  if (existing) {
+    throw new AppError('User is already registered with this phone number.', 409);
+  }
+
+  const roleLabel = await settingsService.getRoleLabel(role);
+  const welcomeTitle = await settingsService.renderTemplate(
+    'welcome_notification_title',
+    { role_label: roleLabel },
+    { isKey: true, fallbackTemplate: 'Welcome to {{app_name}}' }
+  );
+  const welcomeBody = await settingsService.renderTemplate(
+    'welcome_notification_body',
+    { role_label: roleLabel },
+    {
+      isKey: true,
+      fallbackTemplate: 'Your {{role_label}} account is registered on {{app_name}} and pending verification.'
+    }
+  );
+
+  const createdUser = await prisma.$transaction(async (tx) => {
+    const user = await tx.user.create({
+      data: {
+        countryCode,
+        phone,
+        name: name.trim(),
+        role,
+        verificationStatus: 'pending'
+      }
+    });
+
+    await tx.wallet.create({
+      data: {
+        userId: user.id,
+        balance: 0
+      }
+    });
+
+    if (Array.isArray(documents) && documents.length > 0) {
+      for (const doc of documents) {
+        const isAadhaar = doc.docType === 'aadhaar';
+        await tx.userDocument.create({
+          data: {
+            userId: user.id,
+            docType: doc.docType,
+            docNumberMasked: isAadhaar
+              ? maskAadhaar(doc.docNumber)
+              : maskDocumentNumber(doc.docType, doc.docNumber),
+            docNumberEncrypted: isAadhaar ? null : encrypt(doc.docNumber),
+            fileUrl: doc.fileUrl,
+            status: 'pending',
+            consentGivenAt: doc.consentGiven ? new Date() : new Date()
+          }
+        });
+      }
+    }
+
+    await tx.notification.create({
+      data: {
+        userId: user.id,
+        title: welcomeTitle,
+        body: welcomeBody
+      }
+    });
+
+    return user;
+  });
+
+  const token = signUserToken(createdUser);
+  return {
+    token,
+    user: {
+      ...createdUser,
+      roleLabel
+    }
+  };
+}
+
+async function adminLogin({ email, password }) {
+  const normalizedEmail = email.trim().toLowerCase();
+  const admin = await prisma.adminUser.findUnique({
+    where: { email: normalizedEmail }
+  });
+
+  if (!admin || !admin.isActive) {
+    throw new AppError('Invalid email or password', 401);
+  }
+
+  const validPassword = await bcrypt.compare(password, admin.passwordHash);
+  if (!validPassword) {
+    throw new AppError('Invalid email or password', 401);
+  }
+
+  const token = signAdminToken(admin);
+  return {
+    token,
+    admin: {
+      id: admin.id,
+      name: admin.name,
+      email: admin.email,
+      role: 'admin',
+      isActive: admin.isActive,
+      createdAt: admin.createdAt,
+      updatedAt: admin.updatedAt
+    }
+  };
+}
+
+async function logout({ token, payload }) {
+  const tokenHash = sha256(token);
+  const expiresAt = payload?.exp
+    ? new Date(payload.exp * 1000)
+    : new Date(Date.now() + 24 * 60 * 60 * 1000);
+
+  await prisma.revokedToken.upsert({
+    where: { tokenHash },
+    update: { expiresAt },
+    create: { tokenHash, expiresAt }
+  });
+}
+
+async function getMe(reqUser) {
+  const roleLabel = await settingsService.getRoleLabel(reqUser.role);
+  return {
+    ...reqUser,
+    roleLabel
+  };
+}
+
+module.exports = {
+  sendOtp,
+  verifyOtp,
+  registerUser,
+  adminLogin,
+  logout,
+  getMe
+};

@@ -1,0 +1,492 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  travelAgent
+  driver
+  admin
+}
+
+enum VerificationStatus {
+  pending
+  approved
+  rejected
+  correctionRequired
+}
+
+enum DocType {
+  aadhaar
+  pan
+  dl
+  rc
+}
+
+enum DocumentStatus {
+  pending
+  verified
+  rejected
+}
+
+enum BookingStatus {
+  open
+  chatStarted
+  negotiating
+  mutuallyAgreed
+  confirmed
+  started
+  completed
+  cancelled
+}
+
+enum PaymentStatus {
+  pending
+  paid
+  failed
+  refunded
+}
+
+enum WalletTransactionType {
+  credit
+  debit
+}
+
+enum PayoutStatus {
+  pending
+  approved
+  rejected
+  processed
+}
+
+enum SubscriptionStatus {
+  active
+  expired
+  cancelled
+}
+
+model User {
+  id                 String             @id @default(uuid())
+  countryCode        String
+  phone              String
+  name               String
+  role               UserRole
+  isOnline           Boolean            @default(false)
+  verificationStatus VerificationStatus @default(pending)
+  rejectionReason    String?
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  vehicles           Vehicle[]
+  documents          UserDocument[]
+  createdBookings    Booking[]          @relation("BookingCreator")
+  assignedBookings   Booking[]          @relation("BookingDriver")
+  negotiations       Negotiation[]
+  agreements         Agreement[]
+  agentChats         Chat[]             @relation("ChatAgent")
+  driverChats        Chat[]             @relation("ChatDriver")
+  sentMessages       Message[]
+  wallet             Wallet?
+  payouts            Payout[]
+  subscriptions      Subscription[]
+  notifications      Notification[]
+  savedBookings      SavedBooking[]
+
+  @@unique([countryCode, phone])
+  @@index([phone])
+  @@index([role])
+  @@index([verificationStatus])
+  @@map("users")
+}
+
+model AdminUser {
+  id           String   @id @default(uuid())
+  name         String
+  email        String   @unique
+  passwordHash String
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@map("admin_users")
+}
+
+model AppSetting {
+  id        String   @id @default(uuid())
+  key       String   @unique
+  value     String
+  type      String   @default("string")
+  group     String   @default("general")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([group])
+  @@map("app_settings")
+}
+
+model AppIcon {
+  id        String   @id @default(uuid())
+  key       String   @unique
+  label     String
+  fileUrl   String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  vehicleCategories VehicleCategory[]
+
+  @@map("app_icons")
+}
+
+model Otp {
+  id          String   @id @default(uuid())
+  countryCode String
+  phone       String
+  otpHash     String
+  expiresAt   DateTime
+  attempts    Int      @default(0)
+  isUsed      Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([countryCode, phone])
+  @@index([phone])
+  @@map("otps")
+}
+
+model VehicleCategory {
+  id              String   @id @default(uuid())
+  name            String   @unique
+  seatingCapacity Int
+  iconKey         String
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  icon     AppIcon   @relation(fields: [iconKey], references: [key])
+  vehicles Vehicle[]
+  bookings Booking[]
+
+  @@map("vehicle_categories")
+}
+
+model Vehicle {
+  id            String   @id @default(uuid())
+  driverId      String
+  vehicleNumber String   @unique
+  categoryId    String
+  rcVerified    Boolean  @default(false)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  driver   User            @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  category VehicleCategory @relation(fields: [categoryId], references: [id])
+
+  @@index([driverId])
+  @@index([categoryId])
+  @@map("vehicles")
+}
+
+model UserDocument {
+  id                 String         @id @default(uuid())
+  userId             String
+  docType            DocType
+  docNumberMasked    String
+  docNumberEncrypted String?
+  fileUrl            String
+  status             DocumentStatus @default(pending)
+  providerName       String?
+  providerRefId      String?
+  verifiedAt         DateTime?
+  rejectionReason    String?
+  consentGivenAt     DateTime?
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+
+  user             User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  verificationLogs VerificationLog[]
+
+  @@index([userId, docType])
+  @@index([status])
+  @@map("user_documents")
+}
+
+model VerificationLog {
+  id          String   @id @default(uuid())
+  documentId  String
+  provider    String
+  rawResponse Json
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  document UserDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@index([documentId])
+  @@map("verification_logs")
+}
+
+model Booking {
+  id                 String        @id @default(uuid())
+  creatorId          String
+  tripType           String
+  pickupState        String
+  pickupCity         String
+  pickupAddress      String
+  dropState          String
+  dropCity           String
+  dropAddress        String
+  pickupDate         DateTime
+  vehicleCategoryId  String
+  passengers         Int
+  luggageDetails     String?
+  bookingAmount      Decimal       @db.Decimal(12, 2)
+  pickupCommission   Decimal       @db.Decimal(12, 2)
+  paymentTerms       String?
+  customerName       String
+  customerPhone      String
+  assignedDriverId   String?
+  status             BookingStatus @default(open)
+  cancellationReason String?
+  startedAt          DateTime?
+  completedAt        DateTime?
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+
+  creator            User                @relation("BookingCreator", fields: [creatorId], references: [id])
+  assignedDriver     User?               @relation("BookingDriver", fields: [assignedDriverId], references: [id])
+  vehicleCategory    VehicleCategory     @relation(fields: [vehicleCategoryId], references: [id])
+  negotiations       Negotiation[]
+  agreements         Agreement[]
+  chats              Chat[]
+  payments           Payment[]
+  walletTransactions WalletTransaction[]
+  savedBy            SavedBooking[]
+
+  @@index([status])
+  @@index([pickupCity])
+  @@index([dropCity])
+  @@index([pickupDate])
+  @@index([creatorId])
+  @@index([assignedDriverId])
+  @@map("bookings")
+}
+
+model Negotiation {
+  id                String   @id @default(uuid())
+  bookingId         String
+  driverId          String
+  revisedAmount     Decimal  @db.Decimal(12, 2)
+  revisedCommission Decimal  @db.Decimal(12, 2)
+  notes             String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  driver  User    @relation(fields: [driverId], references: [id])
+
+  @@index([bookingId])
+  @@index([driverId])
+  @@map("negotiations")
+}
+
+model Agreement {
+  id              String   @id @default(uuid())
+  bookingId       String
+  driverId        String
+  amount          Decimal  @db.Decimal(12, 2)
+  commission      Decimal  @db.Decimal(12, 2)
+  creatorAccepted Boolean  @default(false)
+  driverAccepted  Boolean  @default(false)
+  mutuallyAgreed  Boolean  @default(false)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  driver  User    @relation(fields: [driverId], references: [id])
+
+  @@index([bookingId])
+  @@index([driverId])
+  @@map("agreements")
+}
+
+model Chat {
+  id        String   @id @default(uuid())
+  bookingId String
+  agentId   String
+  driverId  String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  booking  Booking   @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  agent    User      @relation("ChatAgent", fields: [agentId], references: [id])
+  driver   User      @relation("ChatDriver", fields: [driverId], references: [id])
+  messages Message[]
+
+  @@unique([bookingId, agentId, driverId])
+  @@index([agentId])
+  @@index([driverId])
+  @@map("chats")
+}
+
+model Message {
+  id        String   @id @default(uuid())
+  chatId    String
+  senderId  String
+  text      String
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  chat   Chat @relation(fields: [chatId], references: [id], onDelete: Cascade)
+  sender User @relation(fields: [senderId], references: [id])
+
+  @@index([chatId])
+  @@index([senderId])
+  @@map("messages")
+}
+
+model Payment {
+  id               String        @id @default(uuid())
+  bookingId        String
+  amount           Decimal       @db.Decimal(12, 2)
+  paymentLink      String?
+  gatewayOrderId   String?       @unique
+  gatewayPaymentId String?
+  status           PaymentStatus @default(pending)
+  paidAt           DateTime?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@index([bookingId])
+  @@index([status])
+  @@map("payments")
+}
+
+model Wallet {
+  id        String   @id @default(uuid())
+  userId    String   @unique
+  balance   Decimal  @default(0) @db.Decimal(12, 2)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user         User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transactions WalletTransaction[]
+
+  @@map("wallets")
+}
+
+model WalletTransaction {
+  id          String                @id @default(uuid())
+  walletId    String
+  type        WalletTransactionType
+  amount      Decimal               @db.Decimal(12, 2)
+  bookingId   String?
+  description String?
+  createdAt   DateTime              @default(now())
+  updatedAt   DateTime              @updatedAt
+
+  wallet  Wallet   @relation(fields: [walletId], references: [id], onDelete: Cascade)
+  booking Booking? @relation(fields: [bookingId], references: [id])
+
+  @@index([walletId])
+  @@index([bookingId])
+  @@map("wallet_transactions")
+}
+
+model Payout {
+  id          String       @id @default(uuid())
+  userId      String
+  amount      Decimal      @db.Decimal(12, 2)
+  bankDetails Json
+  status      PayoutStatus @default(pending)
+  adminNote   String?
+  processedAt DateTime?
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([status])
+  @@map("payouts")
+}
+
+model SubscriptionPlan {
+  id           String   @id @default(uuid())
+  name         String   @unique
+  price        Decimal  @db.Decimal(12, 2)
+  durationDays Int
+  features     Json
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  subscriptions Subscription[]
+
+  @@map("subscription_plans")
+}
+
+model Subscription {
+  id        String             @id @default(uuid())
+  userId    String
+  planId    String
+  startDate DateTime
+  endDate   DateTime
+  status    SubscriptionStatus @default(active)
+  createdAt DateTime           @default(now())
+  updatedAt DateTime           @updatedAt
+
+  user User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  plan SubscriptionPlan @relation(fields: [planId], references: [id])
+
+  @@index([userId])
+  @@index([status])
+  @@map("subscriptions")
+}
+
+model Notification {
+  id        String   @id @default(uuid())
+  userId    String
+  title     String
+  body      String
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([isRead])
+  @@map("notifications")
+}
+
+model SavedBooking {
+  id        String   @id @default(uuid())
+  driverId  String
+  bookingId String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  driver  User    @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@unique([driverId, bookingId])
+  @@index([driverId])
+  @@map("saved_bookings")
+}
+
+model RevokedToken {
+  id        String   @id @default(uuid())
+  tokenHash String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([expiresAt])
+  @@map("revoked_tokens")
+}

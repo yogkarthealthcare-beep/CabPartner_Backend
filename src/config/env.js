@@ -1,0 +1,66 @@
+const path = require('path');
+require('dotenv').config();
+const { ensureDatabaseUrl } = require('./dbUrl');
+
+const databaseUrl = ensureDatabaseUrl(process.env);
+
+const toInt = (val, fallback) => {
+  const parsed = parseInt(val, 10);
+  return Number.isNaN(parsed) ? fallback : parsed;
+};
+
+const env = {
+  nodeEnv: process.env.NODE_ENV || 'development',
+  isProd: process.env.NODE_ENV === 'production',
+  port: toInt(process.env.PORT, 5000),
+  publicBaseUrl: (process.env.PUBLIC_BASE_URL || `http://localhost:${toInt(process.env.PORT, 5000)}`).replace(/\/+$/, ''),
+  uploadBaseDir: path.resolve(process.cwd(), process.env.UPLOAD_BASE_DIR || 'uploads'),
+  uploadRelativeDir: (process.env.UPLOAD_BASE_DIR || 'uploads').replace(/^\/+|\/+$/g, ''),
+  logLevel: process.env.LOG_LEVEL || 'info',
+  corsOrigin: process.env.CORS_ORIGIN || '*',
+
+  databaseUrl,
+
+  jwt: {
+    secret: process.env.JWT_SECRET || 'dev-insecure-fallback-secret-change-me',
+    expiresIn: process.env.JWT_EXPIRES_IN || '30d',
+    regExpiresIn: process.env.JWT_REG_EXPIRES_IN || '30m',
+    adminExpiresIn: process.env.JWT_ADMIN_EXPIRES_IN || '12h'
+  },
+
+  encryptionKey: process.env.ENCRYPTION_KEY || 'dev-encryption-key-change-in-production',
+
+  otp: {
+    mode: (process.env.OTP_MODE || 'mock').toLowerCase(),
+    expiryMinutes: toInt(process.env.OTP_EXPIRY_MINUTES, 5),
+    maxAttempts: toInt(process.env.OTP_MAX_ATTEMPTS, 3),
+    smsBaseUrl: process.env.SMS_PROVIDER_BASE_URL || '',
+    smsApiKey: process.env.SMS_PROVIDER_API_KEY || '',
+    smsSenderId: process.env.SMS_SENDER_ID || 'CABPRT'
+  },
+
+  kyc: {
+    mode: (process.env.KYC_MODE || 'mock').toLowerCase(),
+    provider: (process.env.KYC_PROVIDER || 'surepass').toLowerCase(),
+    surepassBaseUrl: process.env.SUREPASS_BASE_URL || '',
+    surepassApiToken: process.env.SUREPASS_API_TOKEN || '',
+    digilockerBaseUrl: process.env.DIGILOCKER_BASE_URL || '',
+    digilockerClientId: process.env.DIGILOCKER_CLIENT_ID || '',
+    digilockerClientSecret: process.env.DIGILOCKER_CLIENT_SECRET || ''
+  },
+
+  payment: {
+    mode: (process.env.PAYMENT_MODE || 'mock').toLowerCase(),
+    razorpayBaseUrl: process.env.RAZORPAY_BASE_URL || 'https://api.razorpay.com/v1',
+    razorpayKeyId: process.env.RAZORPAY_KEY_ID || '',
+    razorpayKeySecret: process.env.RAZORPAY_KEY_SECRET || '',
+    razorpayWebhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET || ''
+  },
+
+  httpClient: {
+    timeoutMs: toInt(process.env.HTTP_CLIENT_TIMEOUT_MS, 15000),
+    maxRetries: toInt(process.env.HTTP_CLIENT_MAX_RETRIES, 2)
+  }
+};
+
+module.exports = env;
