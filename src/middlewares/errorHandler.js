@@ -27,7 +27,12 @@ function errorHandler(err, req, res, _next) {
   let errors = null;
   let errorCode = err.errorCode || DEFAULT_ERROR_CODES[statusCode] || 'INTERNAL_ERROR';
 
-  if (err instanceof ZodError) {
+  if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
+    statusCode = 400;
+    errorCode = 'MALFORMED_JSON';
+    message = 'Malformed JSON payload in request body';
+    errors = [{ field: 'body', message }];
+  } else if (err instanceof ZodError) {
     statusCode = 400;
     errorCode = 'VALIDATION_ERROR';
     message = 'Validation failed';
@@ -60,6 +65,11 @@ function errorHandler(err, req, res, _next) {
       statusCode = 400;
       errorCode = 'INVALID_REFERENCE';
       message = 'Invalid reference ID provided';
+      errors = [{ message }];
+    } else if (err.code === 'P2034') {
+      statusCode = 409;
+      errorCode = 'TRANSACTION_CONFLICT';
+      message = 'Concurrent update conflict detected. Please retry the request.';
       errors = [{ message }];
     } else {
       statusCode = 400;

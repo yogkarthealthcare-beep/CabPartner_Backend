@@ -25,6 +25,7 @@ async function bootstrap() {
 }
 
 async function shutdown(signal) {
+  app.locals.isShuttingDown = true;
   logger.info({ signal }, 'Shutdown signal received, closing gracefully');
   const forceExitTimer = setTimeout(() => {
     logger.error('Graceful shutdown timed out, forcing exit');

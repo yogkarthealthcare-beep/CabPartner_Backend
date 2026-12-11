@@ -24,6 +24,9 @@ jobs:
           key: ${{ secrets.VPS_SSH_KEY }}
           script: |
             set -e
+            export NVM_DIR="$HOME/.nvm"
+            [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
+            export PATH="/root/.nvm/versions/node/v22.16.0/bin:$PATH"
 
             APP_DIR="/var/www/CabPartner"
             cd "$APP_DIR"
