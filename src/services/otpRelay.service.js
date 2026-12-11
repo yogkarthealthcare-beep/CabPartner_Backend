@@ -50,10 +50,18 @@ async function sendOtp({ mobile_no, purpose = 'Login' }) {
 
   if (env.otp.enableMmrSmsRelay) {
     try {
-      await httpClient.post(env.otp.mmrSendOtpUrl, {
-        mobile_no,
-        purpose,
-      });
+      const headers = env.otp.mmrSmsRelaySecret
+        ? { 'x-relay-secret': env.otp.mmrSmsRelaySecret }
+        : {};
+
+      await httpClient.post(
+        env.otp.mmrSendOtpUrl,
+        {
+          mobile_no,
+          otp: otpCode,
+        },
+        { headers }
+      );
     } catch (err) {
       await prisma.otp.update({
         where: { id: created.id },

@@ -2139,7 +2139,7 @@ AnonymiSes personal profile fields and revokes active tokens while preserving le
 
 ### Module J: Token-Free Mobile OTP Verification (`/api/otp` & `/api/v1/otp`)
 
-> **Public / No Token Required:** New cab drivers, travel agents, or users can verify their mobile number before registration/login without any JWT or Admin token. Uses `MMR_SEND_OTP_URL` (`https://api.mmrconstructions.in/api/auth/send-otp`) when `ENABLE_MMR_SMS_RELAY=true`.
+> **Public / No Token Required:** New cab drivers, travel agents, or users can verify their mobile number before registration/login without any JWT or Admin token. When `ENABLE_MMR_SMS_RELAY=true`, `CabPartner_Backend` generates and stores the 6-digit OTP locally and relays `{ "mobile_no": "<10-digit>", "otp": "<generated-6-digit-otp>" }` server-to-server to `MMR_SEND_OTP_URL` (`https://api.mmrconstructions.in/api/auth/send-custom-otp`), attaching `x-relay-secret` if `MMR_SMS_RELAY_SECRET` is configured.
 
 #### 49. Send OTP (Token-Free SMS Relay)
 - **Method & URL:** `POST {{base_url}}/api/otp/send`

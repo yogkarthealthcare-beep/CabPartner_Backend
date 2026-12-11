@@ -6,6 +6,7 @@ const SENSITIVE_KEYS = new Set([
   'authorization',
   'x-api-key',
   'x-api-secret',
+  'x-relay-secret',
   'apikey',
   'api_key',
   'apisecret',
@@ -36,7 +37,28 @@ const SENSITIVE_KEYS = new Set([
   'phone'
 ]);
 
-function maskValue(val) {
+const FULL_REDACT_KEYS = new Set([
+  'authorization',
+  'x-api-secret',
+  'x-relay-secret',
+  'apisecret',
+  'api_secret',
+  'authkey',
+  'token',
+  'access_token',
+  'refresh_token',
+  'otp',
+  'otp_code',
+  'password',
+  'secret',
+  'key_secret',
+  'client_secret',
+  'signature',
+  'razorpay_signature'
+]);
+
+function maskValue(val, key = '') {
+  if (FULL_REDACT_KEYS.has(key)) return '[REDACTED]';
   const str = String(val);
   if (str.length <= 4) return '****';
   return `${'*'.repeat(Math.max(4, str.length - 4))}${str.slice(-4)}`;
@@ -51,8 +73,8 @@ function maskSensitiveData(input, depth = 0) {
   const masked = {};
   for (const [key, value] of Object.entries(input)) {
     const lowerKey = key.toLowerCase();
-    if (SENSITIVE_KEYS.has(lowerKey)) {
-      masked[key] = value ? maskValue(value) : value;
+    if (SENSITIVE_KEYS.has(lowerKey) || FULL_REDACT_KEYS.has(lowerKey)) {
+      masked[key] = value ? maskValue(value, lowerKey) : value;
     } else if (typeof value === 'object' && value !== null) {
       masked[key] = maskSensitiveData(value, depth + 1);
     } else {

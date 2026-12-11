@@ -2277,6 +2277,7 @@
           "name": "Send OTP (Public / No Token)",
           "request": {
             "method": "POST",
+            "description": "Token-free OTP send. Generates & stores a 6-digit OTP in CabPartner DB and relays { mobile_no, otp } to MMR_SEND_OTP_URL (https://api.mmrconstructions.in/api/auth/send-custom-otp).",
             "header": [
               {
                 "key": "Content-Type",
