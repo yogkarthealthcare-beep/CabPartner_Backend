@@ -78,6 +78,7 @@ if (json && json.success && json.data && json.data.token) {
 | Booking-Linked Driver Chat & Quick Replies | 5 | `PATCH /api/bookings/:bookingId/approve-driver`, `GET /api/bookings/:bookingId/chat/options`, `GET /api/chat/quick-options`, `GET /api/bookings/:bookingId/chat/messages`, `POST /api/bookings/:bookingId/chat/messages` *(also mounted under `/api/v1/...`)* |
 | Driver Auth, Profile & Availability | 12 | `POST /api/driver/auth/send-otp`, `POST /api/driver/auth/verify-otp`, `POST /api/driver/auth/logout`, `POST /api/driver/register`, `GET /api/driver/profile`, `PUT /api/driver/profile`, `PUT /api/driver/profile/photo`, `GET /api/driver/onboarding-status`, `PUT /api/driver/availability`, `PUT /api/driver/location`, `PUT /api/driver/device-token`, `DELETE /api/driver/account` *(also mounted under `/api/v1/driver`)* |
 | KYC, Driver & Vehicle Verification | 8 | `POST /api/verification/pan`, `POST /api/verification/aadhaar/init`, `POST /api/verification/aadhaar/verify`, `POST /api/verification/dl`, `POST /api/verification/vehicle-rc`, `POST /api/verification/pollution`, `GET /api/verification/history`, `GET /api/verification/:id` *(also mounted under `/api/v1/verification`)* |
+| Token-Free Mobile OTP Verification | 2 | `POST /api/otp/send`, `POST /api/otp/verify` *(public, no token required; also mounted under `/api/v1/otp`)* |
 
 ### Pending Modules (Schema Exists in `prisma/schema.prisma`, Routes Not Yet Implemented)
 The following database tables exist in `prisma/schema.prisma`, **but do not have route/controller implementations yet** (scheduled for Phases 2–7):
@@ -2133,3 +2134,73 @@ AnonymiSes personal profile fields and revokes active tokens while preserving le
 - **Method & URL:** `GET {{base_url}}/api/verification/{{verification_id}}`
 - **Headers:** `Authorization: Bearer {{auth_token}}`
 - **Error Responses:** `400 VALIDATION_ERROR` (invalid UUID), `403 FORBIDDEN` (not owner/driver/admin), `404 VERIFICATION_NOT_FOUND`
+
+---
+
+### Module J: Token-Free Mobile OTP Verification (`/api/otp` & `/api/v1/otp`)
+
+> **Public / No Token Required:** New cab drivers, travel agents, or users can verify their mobile number before registration/login without any JWT or Admin token. Uses `MMR_SEND_OTP_URL` (`https://api.mmrconstructions.in/api/auth/send-otp`) when `ENABLE_MMR_SMS_RELAY=true`.
+
+#### 49. Send OTP (Token-Free SMS Relay)
+- **Method & URL:** `POST {{base_url}}/api/otp/send`
+- **Headers:** `Content-Type: application/json` *(No `Authorization` header required)*
+- **Request Body:**
+```json
+{
+  "mobile_no": "9876543210",
+  "purpose": "DriverVerification"
+}
+```
+> - `mobile_no` (required): 10-digit Indian mobile number (`[6-9]\d{9}`). Leading `0` or `91` is stripped automatically.
+> - `purpose` (optional): Defaults to `"Login"` if omitted.
+- **Sample Success Response (`200 OK`):**
+```json
+{
+  "success": true,
+  "message": "OTP sent successfully via SMS text message.",
+  "data": {
+    "mobile_no": "9876543210",
+    "purpose": "DriverVerification",
+    "expires_in_seconds": 600
+  }
+}
+```
+- **Error Responses:** `400 VALIDATION_ERROR` (invalid mobile number), `429` (rate limit), `502 SMS_RELAY_FAILED` (SMS provider delivery error)
+
+---
+
+#### 50. Verify OTP (Token-Free)
+- **Method & URL:** `POST {{base_url}}/api/otp/verify`
+- **Headers:** `Content-Type: application/json` *(No `Authorization` header required)*
+- **Request Body:**
+```json
+{
+  "mobile_no": "9876543210",
+  "otp_code": "123456",
+  "purpose": "DriverVerification"
+}
+```
+> - `mobile_no` (required): 10-digit Indian mobile number (`[6-9]\d{9}`).
+> - `otp_code` (required): 6-digit OTP (`otp` is also accepted as an alias).
+> - `purpose` (optional): Must match the `purpose` used during `/api/otp/send` (default `"Login"`).
+- **Sample Success Response (`200 OK`):**
+```json
+{
+  "success": true,
+  "message": "OTP verified successfully.",
+  "data": {
+    "verified": true,
+    "mobile_no": "9876543210",
+    "purpose": "DriverVerification"
+  }
+}
+```
+- **Sample Invalid / Expired OTP Response (`401 Unauthorized`):**
+```json
+{
+  "success": false,
+  "message": "Invalid or expired OTP",
+  "error_code": "INVALID_OR_EXPIRED_OTP",
+  "data": null
+}
+```

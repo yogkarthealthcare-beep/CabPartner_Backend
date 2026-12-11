@@ -328,6 +328,7 @@ model Otp {
   id          String   @id @default(uuid())
   countryCode String
   phone       String
+  purpose     String   @default("Login")
   otpHash     String
   expiresAt   DateTime
   attempts    Int      @default(0)
@@ -336,6 +337,7 @@ model Otp {
   updatedAt   DateTime @updatedAt
 
   @@index([countryCode, phone])
+  @@index([phone, purpose, isUsed])
   @@index([phone])
   @@map("otps")
 }

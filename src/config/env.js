@@ -36,7 +36,10 @@ const env = {
     maxAttempts: toInt(process.env.OTP_MAX_ATTEMPTS, 3),
     smsBaseUrl: process.env.SMS_PROVIDER_BASE_URL || '',
     smsApiKey: process.env.SMS_PROVIDER_API_KEY || '',
-    smsSenderId: process.env.SMS_SENDER_ID || 'CABPRT'
+    smsSenderId: process.env.SMS_SENDER_ID || 'CABPRT',
+    mmrSendOtpUrl: process.env.MMR_SEND_OTP_URL || 'https://api.mmrconstructions.in/api/auth/send-otp',
+    enableMmrSmsRelay: String(process.env.ENABLE_MMR_SMS_RELAY || 'true').toLowerCase() === 'true',
+    relayExpiryMinutes: toInt(process.env.OTP_RELAY_EXPIRY_MINUTES, 10)
   },
 
   kyc: {

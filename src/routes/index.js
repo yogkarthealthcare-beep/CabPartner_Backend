@@ -6,6 +6,7 @@ const walletRoutes = require('./app/wallet.routes');
 const chatRoutes = require('./app/chat.routes');
 const driverRoutes = require('./app/driver.routes');
 const verificationRoutes = require('./app/verification.routes');
+const otpRelayRoutes = require('./app/otpRelay.routes');
 const adminAuthRoutes = require('./admin/adminAuth.routes');
 const bookingController = require('../controllers/booking.controller');
 const validate = require('../middlewares/validate');
@@ -41,6 +42,9 @@ router.use('/driver', driverRoutes);
 
 // KYC, Driver & Vehicle Verification APIs
 router.use('/verification', verificationRoutes);
+
+// Token-free public OTP APIs
+router.use('/otp', otpRelayRoutes);
 
 // Admin auth
 router.use('/admin/auth', adminAuthRoutes);

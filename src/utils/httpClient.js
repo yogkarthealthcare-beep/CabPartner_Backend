@@ -15,6 +15,7 @@ const SENSITIVE_KEYS = new Set([
   'access_token',
   'refresh_token',
   'otp',
+  'otp_code',
   'password',
   'secret',
   'key_secret',
@@ -31,6 +32,7 @@ const SENSITIVE_KEYS = new Set([
   'rc_number',
   'docnumber',
   'mobile',
+  'mobile_no',
   'phone'
 ]);
 

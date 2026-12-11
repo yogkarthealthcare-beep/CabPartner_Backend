@@ -19,7 +19,7 @@ const otpSendLimiter = rateLimit({
   legacyHeaders: false,
   keyGenerator: (req) => {
     const cc = req.body?.countryCode || '';
-    const phone = req.body?.phone || '';
+    const phone = req.body?.phone || req.body?.mobile_no || '';
     return phone ? `otp:${cc}:${phone}` : req.ip;
   },
   message: {
