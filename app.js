@@ -15,6 +15,7 @@ const bookingRoutes = require('./src/routes/app/booking.routes');
 const walletRoutes = require('./src/routes/app/wallet.routes');
 const chatRoutes = require('./src/routes/app/chat.routes');
 const driverRoutes = require('./src/routes/app/driver.routes');
+const verificationRoutes = require('./src/routes/app/verification.routes');
 const bookingController = require('./src/controllers/booking.controller');
 const validate = require('./src/middlewares/validate');
 const { authenticate, authorizeRoles } = require('./src/middlewares/auth');
@@ -129,6 +130,7 @@ app.get(
 app.use('/api/wallet', apiLimiter, walletRoutes);
 app.use('/api/chat', apiLimiter, chatRoutes);
 app.use('/api/driver', apiLimiter, driverRoutes);
+app.use('/api/verification', apiLimiter, verificationRoutes);
 app.use('/api/v1', apiLimiter, apiV1Routes);
 
 // 404 & Global Error Handler

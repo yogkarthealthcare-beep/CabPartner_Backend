@@ -77,6 +77,7 @@ if (json && json.success && json.data && json.data.token) {
 | Wallet & Transaction Ledger | 7 | `GET /api/wallet`, `GET /api/wallet/:userId`, `POST /api/wallet/add-money`, `POST /api/wallet/debit`, `POST /api/wallet/refund`, `GET /api/wallet/transactions`, `GET /api/wallet/transactions/:transactionId` *(also mounted at `/api/v1/wallet`)* |
 | Booking-Linked Driver Chat & Quick Replies | 5 | `PATCH /api/bookings/:bookingId/approve-driver`, `GET /api/bookings/:bookingId/chat/options`, `GET /api/chat/quick-options`, `GET /api/bookings/:bookingId/chat/messages`, `POST /api/bookings/:bookingId/chat/messages` *(also mounted under `/api/v1/...`)* |
 | Driver Auth, Profile & Availability | 12 | `POST /api/driver/auth/send-otp`, `POST /api/driver/auth/verify-otp`, `POST /api/driver/auth/logout`, `POST /api/driver/register`, `GET /api/driver/profile`, `PUT /api/driver/profile`, `PUT /api/driver/profile/photo`, `GET /api/driver/onboarding-status`, `PUT /api/driver/availability`, `PUT /api/driver/location`, `PUT /api/driver/device-token`, `DELETE /api/driver/account` *(also mounted under `/api/v1/driver`)* |
+| KYC, Driver & Vehicle Verification | 8 | `POST /api/verification/pan`, `POST /api/verification/aadhaar/init`, `POST /api/verification/aadhaar/verify`, `POST /api/verification/dl`, `POST /api/verification/vehicle-rc`, `POST /api/verification/pollution`, `GET /api/verification/history`, `GET /api/verification/:id` *(also mounted under `/api/v1/verification`)* |
 
 ### Pending Modules (Schema Exists in `prisma/schema.prisma`, Routes Not Yet Implemented)
 The following database tables exist in `prisma/schema.prisma`, **but do not have route/controller implementations yet** (scheduled for Phases 2–7):
@@ -1847,3 +1848,288 @@ Sends a message on an approved booking and returns `suggested_replies` for click
 AnonymiSes personal profile fields and revokes active tokens while preserving legal/financial records (`wallets`, `wallet_transactions`, `payouts`, `bookings`, `driver_earnings`).
 - **Method & URL:** `DELETE {{base_url}}/api/driver/account`
 - **Headers:** `Authorization: Bearer {{auth_token}}`
+
+---
+
+### Module I: KYC, Driver & Vehicle Verification (`/api/verification` & `/api/v1/verification`)
+
+> **Provider Modes (`.env`):** `KYC_PROVIDER_MODE=SANDBOX|MOCK` and `VEHICLE_RC_PROVIDER=SANDBOX|MOCK`. Uses `SANDBOX_BASE_URL`, `SANDBOX_API_KEY`, and `SANDBOX_API_SECRET`. All authenticated roles (`travelAgent`, `driver`, `admin`) can call these routes; `GET /api/verification/history` and `GET /api/verification/:id` enforce ownership for non-admin callers. Raw Aadhaar numbers are never stored or logged.
+
+#### 41. Verify PAN Card
+- **Method & URL:** `POST {{base_url}}/api/verification/pan`
+- **Headers:** `Content-Type: application/json`, `Authorization: Bearer {{auth_token}}`
+- **Request Body:**
+```json
+{
+  "pan_number": "ABCDE1234F",
+  "full_name": "Rajesh Kumar",
+  "dob": "15-05-1992",
+  "driver_id": "{{driver_id}}",
+  "cab_partner_name": "Sharma Travels"
+}
+```
+> Only `pan_number` is required; `full_name`, `dob`, `driver_id`, `user_id`, and `cab_partner_name` are optional.
+- **Sample Success Response (200 OK):**
+```json
+{
+  "success": true,
+  "message": "PAN verified successfully",
+  "data": {
+    "id": "c7b8e1f2-1111-4444-8888-1234567890ab",
+    "verification_type": "PAN",
+    "reference_number_masked": "ABCDE****F",
+    "status": "VERIFIED",
+    "is_valid": true,
+    "expires_at": null,
+    "provider_name": "MOCK",
+    "provider_ref_id": "MOCK-PAN-...",
+    "driver_id": "{{driver_id}}",
+    "vehicle_id": null,
+    "vehicle_number": null,
+    "cab_partner_name": "Sharma Travels",
+    "raw_summary": {
+      "full_name": "Rajesh Kumar",
+      "category": "Individual",
+      "pan_status": "VALID",
+      "name_match": true
+    },
+    "failure_reason": null,
+    "verified_at": "10-12-2026 18:10",
+    "created_at": "10-12-2026 18:10",
+    "updated_at": "10-12-2026 18:10"
+  }
+}
+```
+
+---
+
+#### 42. Initiate Aadhaar / DigiLocker Verification
+- **Method & URL:** `POST {{base_url}}/api/verification/aadhaar/init`
+- **Headers:** `Content-Type: application/json`, `Authorization: Bearer {{auth_token}}`
+- **Request Body (OTP Flow):**
+```json
+{
+  "aadhaar_number": "123456789012",
+  "mode": "OTP",
+  "consent": true,
+  "consent_text_version": "v1.0",
+  "driver_id": "{{driver_id}}"
+}
+```
+- **Request Body (DigiLocker Flow):**
+```json
+{
+  "mode": "DIGILOCKER",
+  "redirect_url": "https://cabpartner.app/kyc/digilocker-callback",
+  "consent": true,
+  "consent_text_version": "v1.0",
+  "driver_id": "{{driver_id}}"
+}
+```
+- **Sample Success Response (200 OK):**
+```json
+{
+  "success": true,
+  "message": "Aadhaar verification OTP sent successfully",
+  "data": {
+    "verification_id": "d2a4b6c8-2222-4444-8888-1234567890ab",
+    "flow": "OTP",
+    "reference_id": "MOCK-AADHAAR-REF-...",
+    "otp_sent_to_masked_mobile": "XXXXXX9012",
+    "expires_in": 600,
+    "mock_otp": "123456"
+  }
+}
+```
+*(In `PRODUCTION`, `mock_otp` is omitted. In `DIGILOCKER` flow, `authorization_url` is returned instead of `otp_sent_to_masked_mobile`.)*
+
+---
+
+#### 43. Complete Aadhaar / DigiLocker Verification
+- **Method & URL:** `POST {{base_url}}/api/verification/aadhaar/verify`
+- **Headers:** `Content-Type: application/json`, `Authorization: Bearer {{auth_token}}`
+- **Request Body (OTP Flow):**
+```json
+{
+  "verification_id": "{{verification_id}}",
+  "reference_id": "{{aadhaar_ref_id}}",
+  "otp": "123456",
+  "driver_id": "{{driver_id}}"
+}
+```
+- **Request Body (DigiLocker Flow):**
+```json
+{
+  "verification_id": "{{verification_id}}",
+  "session_id": "{{aadhaar_ref_id}}",
+  "driver_id": "{{driver_id}}"
+}
+```
+- **Sample Success Response (200 OK):**
+```json
+{
+  "success": true,
+  "message": "Aadhaar verified successfully",
+  "data": {
+    "id": "{{verification_id}}",
+    "verification_type": "AADHAAR",
+    "reference_number_masked": "XXXX-XXXX-9012",
+    "status": "VERIFIED",
+    "is_valid": true,
+    "expires_at": null,
+    "provider_name": "MOCK",
+    "raw_summary": {
+      "aadhaar_last4": "9012",
+      "name": "Verified Aadhaar Holder",
+      "gender": "M",
+      "state": "Delhi",
+      "pincode": "110001"
+    },
+    "verified_at": "10-12-2026 18:12"
+  }
+}
+```
+
+---
+
+#### 44. Verify Driving Licence (DL)
+- **Method & URL:** `POST {{base_url}}/api/verification/dl`
+- **Headers:** `Content-Type: application/json`, `Authorization: Bearer {{auth_token}}`
+- **Request Body:**
+```json
+{
+  "dl_number": "DL0120190012345",
+  "dob": "15-05-1992",
+  "driver_id": "{{driver_id}}",
+  "cab_partner_name": "Sharma Travels"
+}
+```
+> Only `dl_number` is required; `dob` supports `YYYY-MM-DD` or `DD-MM-YYYY`.
+- **Sample Success Response (200 OK):**
+```json
+{
+  "success": true,
+  "message": "Driving Licence verified successfully",
+  "data": {
+    "id": "e3b5c7d9-3333-4444-8888-1234567890ab",
+    "verification_type": "DL",
+    "reference_number_masked": "DL01XXXX2345",
+    "status": "VERIFIED",
+    "is_valid": true,
+    "expires_at": "10-12-2031 00:00",
+    "provider_name": "MOCK",
+    "raw_summary": {
+      "holder_name": "Verified Driver",
+      "vehicle_classes": ["LMV", "LMV-TR"],
+      "validity_status": "ACTIVE",
+      "expires_at": "10-12-2031"
+    },
+    "verified_at": "10-12-2026 18:14"
+  }
+}
+```
+
+---
+
+#### 45. Verify Vehicle RC Details & Expiry
+- **Method & URL:** `POST {{base_url}}/api/verification/vehicle-rc`
+- **Headers:** `Content-Type: application/json`, `Authorization: Bearer {{auth_token}}`
+- **Request Body:**
+```json
+{
+  "vehicle_number": "DL1CAB1234",
+  "driver_id": "{{driver_id}}",
+  "cab_partner_name": "Sharma Travels"
+}
+```
+> `vehicle_number` is normalized automatically to uppercase without spaces or hyphens. Optional fields: `vehicle_id`, `driver_id`, `cab_partner_name`.
+- **Sample Success Response (200 OK):**
+```json
+{
+  "success": true,
+  "message": "Vehicle RC verified successfully",
+  "data": {
+    "id": "f4c6d8e0-4444-4444-8888-1234567890ab",
+    "verification_type": "VEHICLE_RC",
+    "reference_number_masked": "DLXXXX1234",
+    "status": "VERIFIED",
+    "is_valid": true,
+    "is_expired": false,
+    "expires_at": "10-12-2029 00:00",
+    "vehicle_number": "DL1CAB1234",
+    "provider_name": "MOCK",
+    "raw_summary": {
+      "vehicle_number": "DL1CAB1234",
+      "owner_name": "Cab Partner Fleet",
+      "make": "Maruti Suzuki",
+      "model": "Dzire Tour S",
+      "vehicle_class": "Motor Cab",
+      "fuel_type": "CNG",
+      "rc_status": "ACTIVE",
+      "is_expired": false
+    }
+  }
+}
+```
+
+---
+
+#### 46. Verify Vehicle Pollution / PUC Status
+- **Method & URL:** `POST {{base_url}}/api/verification/pollution`
+- **Headers:** `Content-Type: application/json`, `Authorization: Bearer {{auth_token}}`
+- **Request Body:**
+```json
+{
+  "vehicle_number": "DL1CAB1234",
+  "puc_number": "PUC2026000123",
+  "driver_id": "{{driver_id}}",
+  "cab_partner_name": "Sharma Travels"
+}
+```
+- **Sample Success Response (200 OK):**
+```json
+{
+  "success": true,
+  "message": "Vehicle Pollution/PUC is valid and verified",
+  "data": {
+    "id": "a5d7e9f1-5555-4444-8888-1234567890ab",
+    "verification_type": "POLLUTION_PUC",
+    "reference_number_masked": "PUC2XXXX0123",
+    "status": "VERIFIED",
+    "is_valid": true,
+    "is_puc_expired": false,
+    "expires_at": "10-06-2027 00:00",
+    "vehicle_number": "DL1CAB1234",
+    "provider_name": "MOCK",
+    "raw_summary": {
+      "vehicle_number": "DL1CAB1234",
+      "puc_number": "PUC2026000123",
+      "puc_status": "VALID",
+      "is_puc_expired": false
+    }
+  }
+}
+```
+
+---
+
+#### 47. List Verification History (20-Record Pagination & Filters)
+- **Method & URL:** `GET {{base_url}}/api/verification/history?page=1&limit=20`
+- **Headers:** `Authorization: Bearer {{auth_token}}`
+- **Query Parameters:**
+| Param | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| `page` | Integer | No | Page number (default `1`) |
+| `limit` | Integer | No | Chunk size (default `20`, max `100`) |
+| `cursor` | UUID | No | Cursor ID for mobile infinite scroll |
+| `verification_type` | Enum | No | `AADHAAR`, `PAN`, `DL`, `VEHICLE_RC`, `POLLUTION_PUC` |
+| `status` | Enum | No | `PENDING`, `VERIFIED`, `FAILED`, `EXPIRED` |
+| `driver_id` | UUID | No | Filter by linked driver ID |
+| `vehicle_number` | String | No | Normalized registration number (e.g. `DL1CAB1234`) |
+
+---
+
+#### 48. Get Verification Record by ID
+- **Method & URL:** `GET {{base_url}}/api/verification/{{verification_id}}`
+- **Headers:** `Authorization: Bearer {{auth_token}}`
+- **Error Responses:** `400 VALIDATION_ERROR` (invalid UUID), `403 FORBIDDEN` (not owner/driver/admin), `404 VERIFICATION_NOT_FOUND`

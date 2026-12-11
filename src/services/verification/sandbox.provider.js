@@ -1,0 +1,428 @@
+const env = require('../../config/env');
+const httpClient = require('../../utils/httpClient');
+const AppError = require('../../utils/AppError');
+
+let cachedToken = null;
+let cachedTokenExpiresAt = 0;
+
+function assertSandboxCredentials() {
+  const { apiKey, apiSecret } = env.kyc.sandbox;
+  if (!apiKey || !apiSecret) {
+    throw new AppError(
+      'Sandbox API credentials (SANDBOX_API_KEY and SANDBOX_API_SECRET) are not configured in environment.',
+      503,
+      null,
+      'SANDBOX_CREDENTIALS_MISSING'
+    );
+  }
+}
+
+async function getAccessToken(forceRefresh = false) {
+  assertSandboxCredentials();
+
+  if (!forceRefresh && cachedToken && Date.now() < cachedTokenExpiresAt - 60000) {
+    return cachedToken;
+  }
+
+  const { baseUrl, apiKey, apiSecret, apiVersion } = env.kyc.sandbox;
+
+  try {
+    const response = await httpClient.post(
+      `${baseUrl}/authenticate`,
+      {},
+      {
+        headers: {
+          'x-api-key': apiKey,
+          'x-api-secret': apiSecret,
+          'x-api-version': apiVersion,
+          'Content-Type': 'application/json'
+        }
+      }
+    );
+
+    const token =
+      response.data?.access_token ||
+      response.data?.data?.access_token ||
+      response.data?.token;
+
+    if (!token) {
+      throw new AppError(
+        'Sandbox authentication succeeded but did not return an access_token',
+        502,
+        null,
+        'SANDBOX_AUTH_INVALID_RESPONSE'
+      );
+    }
+
+    cachedToken = token;
+    cachedTokenExpiresAt = Date.now() + 23 * 60 * 60 * 1000;
+    return cachedToken;
+  } catch (err) {
+    if (err instanceof AppError) throw err;
+    const status = err.response?.status;
+    const providerMsg = err.response?.data?.message || err.message;
+    throw new AppError(
+      `Sandbox authentication failed: ${providerMsg}`,
+      status === 401 || status === 403 ? 502 : 503,
+      { provider_status: status || null },
+      'SANDBOX_AUTH_FAILED'
+    );
+  }
+}
+
+async function sandboxRequest(method, path, payload = undefined) {
+  const { baseUrl, apiKey, apiVersion } = env.kyc.sandbox;
+  let token = await getAccessToken(false);
+
+  const execute = async (bearerToken) =>
+    httpClient.request({
+      method,
+      url: `${baseUrl}${path.startsWith('/') ? path : `/${path}`}`,
+      ...(payload !== undefined ? { data: payload } : {}),
+      headers: {
+        Authorization: bearerToken,
+        'x-api-key': apiKey,
+        'x-api-version': apiVersion,
+        'Content-Type': 'application/json'
+      }
+    });
+
+  try {
+    return await execute(token);
+  } catch (err) {
+    if (err.response?.status === 401) {
+      token = await getAccessToken(true);
+      try {
+        return await execute(token);
+      } catch (retryErr) {
+        return handleSandboxAxiosError(retryErr, path);
+      }
+    }
+    return handleSandboxAxiosError(err, path);
+  }
+}
+
+function handleSandboxAxiosError(err, path) {
+  const status = err.response?.status;
+  const providerData = err.response?.data || {};
+  const providerMessage = providerData.message || providerData.error || err.message;
+
+  if (status === 400 || status === 422) {
+    throw new AppError(
+      `Verification provider rejected input: ${providerMessage}`,
+      status,
+      { provider_path: path, provider_message: providerMessage },
+      'SANDBOX_VALIDATION_ERROR'
+    );
+  }
+
+  if (status === 403 || status === 404 || status === 402) {
+    throw new AppError(
+      `Sandbox plan or endpoint unavailable for ${path}: ${providerMessage}. Use MOCK mode in non-production if your Sandbox plan does not enable this endpoint.`,
+      502,
+      { provider_status: status, provider_path: path, provider_message: providerMessage },
+      'SANDBOX_ENDPOINT_UNAVAILABLE'
+    );
+  }
+
+  if (status === 429) {
+    throw new AppError(
+      'Sandbox rate limit reached. Please try again shortly.',
+      429,
+      { provider_status: 429 },
+      'SANDBOX_RATE_LIMITED'
+    );
+  }
+
+  throw new AppError(
+    `Sandbox KYC provider error: ${providerMessage}`,
+    502,
+    { provider_status: status || null, provider_path: path },
+    'SANDBOX_PROVIDER_ERROR'
+  );
+}
+
+function parseMaybeDate(str) {
+  if (!str) return null;
+  const d = new Date(str);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+async function verifyPan({ panNumber, fullName, dob }) {
+  const cleanPan = String(panNumber).trim().toUpperCase();
+  const masked = `${cleanPan.slice(0, 2)}XXXXXX${cleanPan.slice(-2)}`;
+
+  const res = await sandboxRequest('POST', '/kyc/pan/verify', {
+    '@entity': 'in.co.sandbox.kyc.pan_verification.request',
+    pan: cleanPan,
+    name_as_per_pan: fullName || 'Cab Partner User',
+    date_of_birth: dob || '01/01/1990',
+    consent: 'Y',
+    reason: 'Cab Partner KYC verification'
+  });
+
+  const data = res.data?.data || res.data || {};
+  const statusStr = String(data.status || '').toLowerCase();
+  const isValid = statusStr === 'valid' || data.valid === true;
+
+  return {
+    providerName: 'SANDBOX',
+    providerRefId: res.data?.transaction_id || data.reference_id || null,
+    status: isValid ? 'VERIFIED' : 'FAILED',
+    isValid,
+    expiresAt: null,
+    failureReason: isValid ? null : data.message || 'PAN reported invalid by provider',
+    summary: {
+      pan_masked: masked,
+      name_on_pan: data.name_as_per_pan || data.full_name || null,
+      category: data.category || null,
+      pan_aadhaar_linked:
+        data.aadhaar_seeding_status !== undefined
+          ? String(data.aadhaar_seeding_status).toUpperCase() === 'Y'
+          : null,
+      name_match: data.name_as_per_pan_match ?? null
+    },
+    rawResponse: {
+      transaction_id: res.data?.transaction_id || null,
+      status: data.status || null,
+      category: data.category || null,
+      aadhaar_seeding_status: data.aadhaar_seeding_status || null
+    }
+  };
+}
+
+async function aadhaarInit({ mode = 'OTP', aadhaarNumber, redirectUrl }) {
+  if (mode === 'DIGILOCKER') {
+    const res = await sandboxRequest('POST', '/kyc/digilocker/sessions/init', {
+      '@entity': 'in.co.sandbox.kyc.digilocker.session.request',
+      flow: 'signin',
+      doc_types: ['aadhaar'],
+      redirect_url: redirectUrl
+    });
+
+    const data = res.data?.data || res.data || {};
+    return {
+      providerName: 'SANDBOX',
+      flow: 'DIGILOCKER',
+      sessionId: data.session_id || data.id,
+      referenceId: data.session_id || data.id,
+      authorizationUrl: data.authorization_url || data.url || null,
+      expiresIn: 600,
+      rawResponse: { session_id: data.session_id || data.id, status: data.status || 'initiated' }
+    };
+  }
+
+  const res = await sandboxRequest('POST', '/kyc/aadhaar/okyc/otp', {
+    '@entity': 'in.co.sandbox.kyc.aadhaar.okyc.otp.request',
+    aadhaar_number: String(aadhaarNumber).trim(),
+    consent: 'Y',
+    reason: 'Cab Partner Aadhaar verification'
+  });
+
+  const data = res.data?.data || res.data || {};
+  return {
+    providerName: 'SANDBOX',
+    flow: 'OTP',
+    referenceId: String(data.reference_id || res.data?.transaction_id || ''),
+    aadhaarLast4: String(aadhaarNumber).trim().slice(-4),
+    otpSentToMaskedMobile: data.message || 'Aadhaar-linked mobile',
+    expiresIn: 600,
+    rawResponse: {
+      reference_id: data.reference_id || null,
+      message: data.message || 'OTP sent'
+    }
+  };
+}
+
+async function aadhaarVerify({ mode = 'OTP', referenceId, otp, sessionId, aadhaarLast4 = 'XXXX' }) {
+  if (mode === 'DIGILOCKER') {
+    const statusRes = await sandboxRequest('GET', `/kyc/digilocker/sessions/${sessionId}/status`);
+    const statusData = statusRes.data?.data || statusRes.data || {};
+    const sessStatus = String(statusData.status || '').toLowerCase();
+
+    if (sessStatus !== 'succeeded' && sessStatus !== 'completed' && sessStatus !== 'authenticated') {
+      return {
+        providerName: 'SANDBOX',
+        providerRefId: sessionId,
+        status: sessStatus === 'failed' || sessStatus === 'expired' ? 'FAILED' : 'PENDING',
+        isValid: false,
+        expiresAt: null,
+        failureReason: `DigiLocker session status: ${statusData.status || 'pending'}`,
+        summary: { flow: 'DIGILOCKER', session_id: sessionId, session_status: statusData.status },
+        rawResponse: { flow: 'DIGILOCKER', status: statusData.status }
+      };
+    }
+
+    const docRes = await sandboxRequest('GET', `/kyc/digilocker/sessions/${sessionId}/documents/aadhaar`);
+    const docData = docRes.data?.data || docRes.data || {};
+    const maskedUid = docData.uid ? String(docData.uid).slice(-4) : aadhaarLast4;
+
+    return {
+      providerName: 'SANDBOX',
+      providerRefId: sessionId,
+      status: 'VERIFIED',
+      isValid: true,
+      expiresAt: null,
+      failureReason: null,
+      summary: {
+        flow: 'DIGILOCKER',
+        aadhaar_last4: maskedUid,
+        name: docData.name || null,
+        dob: docData.date_of_birth || docData.dob || null,
+        gender: docData.gender || null,
+        state: docData.address?.state || null,
+        pincode: docData.address?.pc || docData.pincode || null
+      },
+      rawResponse: { flow: 'DIGILOCKER', verified: true, aadhaar_last4: maskedUid }
+    };
+  }
+
+  const res = await sandboxRequest('POST', '/kyc/aadhaar/okyc/otp/verify', {
+    '@entity': 'in.co.sandbox.kyc.aadhaar.okyc.request',
+    reference_id: String(referenceId),
+    otp: String(otp).trim()
+  });
+
+  const data = res.data?.data || res.data || {};
+  const statusStr = String(data.status || '').toUpperCase();
+  const isValid = statusStr === 'VALID' || Boolean(data.name);
+
+  return {
+    providerName: 'SANDBOX',
+    providerRefId: String(referenceId),
+    status: isValid ? 'VERIFIED' : 'FAILED',
+    isValid,
+    expiresAt: null,
+    failureReason: isValid ? null : data.message || 'Aadhaar OTP verification failed',
+    summary: {
+      flow: 'OTP',
+      aadhaar_last4: aadhaarLast4,
+      name: data.name || null,
+      dob: data.date_of_birth || data.dob || null,
+      gender: data.gender || null,
+      state: data.address?.state || null,
+      pincode: data.address?.pincode || data.address?.pc || null
+    },
+    rawResponse: {
+      status: data.status || null,
+      aadhaar_last4: aadhaarLast4,
+      name_present: Boolean(data.name)
+    }
+  };
+}
+
+async function verifyDl({ dlNumber, dob }) {
+  const cleanDl = String(dlNumber).trim().toUpperCase().replace(/[\s-]+/g, '');
+  const masked = cleanDl.length > 4 ? `${'X'.repeat(cleanDl.length - 4)}${cleanDl.slice(-4)}` : 'XXXX';
+
+  const res = await sandboxRequest('POST', env.kyc.sandbox.dlPath, {
+    dl_number: cleanDl,
+    ...(dob ? { dob } : {}),
+    consent: 'Y',
+    reason: 'Cab Partner Driving Licence verification'
+  });
+
+  const data = res.data?.data || res.data || {};
+  const validUpto = parseMaybeDate(data.valid_upto_tr || data.valid_upto || data.expiry_date);
+  const isExpired = validUpto ? validUpto < new Date() : false;
+  const isValid = !isExpired && String(data.status || 'VALID').toUpperCase() !== 'INVALID';
+
+  return {
+    providerName: 'SANDBOX',
+    providerRefId: res.data?.transaction_id || data.reference_id || null,
+    status: isExpired ? 'EXPIRED' : isValid ? 'VERIFIED' : 'FAILED',
+    isValid,
+    expiresAt: validUpto,
+    failureReason: isExpired ? 'Driving licence validity expired' : null,
+    summary: {
+      dl_masked: masked,
+      holder_name: data.name || data.holder_name || null,
+      vehicle_classes: data.cov || data.vehicle_classes || [],
+      is_expired: isExpired
+    },
+    rawResponse: { status: data.status || null, dl_masked: masked }
+  };
+}
+
+async function verifyVehicleRc({ vehicleNumber }) {
+  const cleanReg = String(vehicleNumber).trim().toUpperCase().replace(/[\s-]+/g, '');
+
+  const res = await sandboxRequest('POST', env.kyc.sandbox.rcPath, {
+    vehicle_number: cleanReg,
+    rc_number: cleanReg,
+    consent: 'Y',
+    reason: 'Cab Partner Vehicle RC verification'
+  });
+
+  const data = res.data?.data || res.data || {};
+  const rcExpiry = parseMaybeDate(data.fit_upto || data.rc_expiry_date || data.valid_upto);
+  const isExpired = rcExpiry ? rcExpiry < new Date() : false;
+  const isValid = !isExpired && String(data.rc_status || 'ACTIVE').toUpperCase() !== 'INACTIVE';
+
+  return {
+    providerName: 'SANDBOX',
+    providerRefId: res.data?.transaction_id || data.reference_id || null,
+    status: isExpired ? 'EXPIRED' : isValid ? 'VERIFIED' : 'FAILED',
+    isValid,
+    isExpired,
+    expiresAt: rcExpiry,
+    failureReason: isExpired ? 'Vehicle RC or fitness validity expired' : null,
+    summary: {
+      vehicle_number: cleanReg,
+      owner_name: data.owner_name || null,
+      make: data.maker_description || data.make || null,
+      model: data.maker_model || data.model || null,
+      vehicle_class: data.vehicle_class || null,
+      fuel_type: data.fuel_type || null,
+      registration_date: data.registration_date || null,
+      fitness_upto: data.fit_upto || null,
+      insurance_upto: data.insurance_upto || null,
+      puc_upto: data.pucc_upto || null,
+      rc_status: data.rc_status || null,
+      is_expired: isExpired
+    },
+    rawResponse: { rc_status: data.rc_status || null, vehicle_number: cleanReg }
+  };
+}
+
+async function verifyPollutionPuc({ vehicleNumber, pucNumber }) {
+  const cleanReg = String(vehicleNumber).trim().toUpperCase().replace(/[\s-]+/g, '');
+
+  const res = await sandboxRequest('POST', env.kyc.sandbox.pucPath, {
+    vehicle_number: cleanReg,
+    ...(pucNumber ? { puc_number: pucNumber } : {}),
+    consent: 'Y',
+    reason: 'Cab Partner Vehicle PUC verification'
+  });
+
+  const data = res.data?.data || res.data || {};
+  const pucExpiry = parseMaybeDate(data.pucc_upto || data.valid_upto || data.expiry_date);
+  const isPucExpired = pucExpiry ? pucExpiry < new Date() : false;
+  const isValid = !isPucExpired;
+
+  return {
+    providerName: 'SANDBOX',
+    providerRefId: res.data?.transaction_id || data.reference_id || null,
+    status: isPucExpired ? 'EXPIRED' : 'VERIFIED',
+    isValid,
+    isPucExpired,
+    expiresAt: pucExpiry,
+    failureReason: isPucExpired ? 'PUC certificate expired' : null,
+    summary: {
+      vehicle_number: cleanReg,
+      puc_number: data.pucc_number || pucNumber || null,
+      valid_upto: data.pucc_upto || data.valid_upto || null,
+      is_puc_expired: isPucExpired
+    },
+    rawResponse: { status: isPucExpired ? 'EXPIRED' : 'VALID', vehicle_number: cleanReg }
+  };
+}
+
+module.exports = {
+  verifyPan,
+  aadhaarInit,
+  aadhaarVerify,
+  verifyDl,
+  verifyVehicleRc,
+  verifyPollutionPuc
+};

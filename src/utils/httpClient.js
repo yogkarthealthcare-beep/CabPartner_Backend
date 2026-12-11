@@ -5,8 +5,11 @@ const logger = require('./logger');
 const SENSITIVE_KEYS = new Set([
   'authorization',
   'x-api-key',
+  'x-api-secret',
   'apikey',
   'api_key',
+  'apisecret',
+  'api_secret',
   'authkey',
   'token',
   'access_token',
@@ -27,9 +30,8 @@ const SENSITIVE_KEYS = new Set([
   'dl_number',
   'rc_number',
   'docnumber',
-  'phone',
   'mobile',
-  'mobiles'
+  'phone'
 ]);
 
 function maskValue(val) {

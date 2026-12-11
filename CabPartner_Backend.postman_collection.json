@@ -57,6 +57,16 @@
       "type": "string"
     },
     {
+      "key": "verification_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "aadhaar_ref_id",
+      "value": "",
+      "type": "string"
+    },
+    {
       "key": "token",
       "value": "",
       "type": "string"
@@ -1880,6 +1890,379 @@
                 "api",
                 "driver",
                 "account"
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "KYC & Vehicle Verification",
+      "item": [
+        {
+          "name": "Verify PAN Card",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const res = pm.response.json();",
+                  "if (res && res.success && res.data && res.data.id) {",
+                  "  pm.collectionVariables.set('verification_id', res.data.id);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"pan_number\": \"ABCDE1234F\",\n  \"full_name\": \"Rajesh Kumar\",\n  \"dob\": \"15-05-1992\",\n  \"cab_partner_name\": \"Sharma Travels\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/verification/pan",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "verification",
+                "pan"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Init Aadhaar Verification (OTP / DigiLocker)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const res = pm.response.json();",
+                  "if (res && res.success && res.data) {",
+                  "  if (res.data.verification_id) pm.collectionVariables.set('verification_id', res.data.verification_id);",
+                  "  if (res.data.reference_id) pm.collectionVariables.set('aadhaar_ref_id', res.data.reference_id);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"aadhaar_number\": \"123456789012\",\n  \"mode\": \"OTP\",\n  \"consent\": true,\n  \"consent_text_version\": \"v1.0\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/verification/aadhaar/init",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "verification",
+                "aadhaar",
+                "init"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Verify Aadhaar OTP / DigiLocker",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"verification_id\": \"{{verification_id}}\",\n  \"reference_id\": \"{{aadhaar_ref_id}}\",\n  \"otp\": \"123456\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/verification/aadhaar/verify",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "verification",
+                "aadhaar",
+                "verify"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Verify Driving Licence (DL)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const res = pm.response.json();",
+                  "if (res && res.success && res.data && res.data.id) {",
+                  "  pm.collectionVariables.set('verification_id', res.data.id);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"dl_number\": \"DL0120190012345\",\n  \"dob\": \"15-05-1992\",\n  \"cab_partner_name\": \"Sharma Travels\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/verification/dl",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "verification",
+                "dl"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Verify Vehicle RC Details & Expiry",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const res = pm.response.json();",
+                  "if (res && res.success && res.data && res.data.id) {",
+                  "  pm.collectionVariables.set('verification_id', res.data.id);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"vehicle_number\": \"DL1CAB1234\",\n  \"cab_partner_name\": \"Sharma Travels\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/verification/vehicle-rc",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "verification",
+                "vehicle-rc"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Verify Vehicle Pollution / PUC",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const res = pm.response.json();",
+                  "if (res && res.success && res.data && res.data.id) {",
+                  "  pm.collectionVariables.set('verification_id', res.data.id);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"vehicle_number\": \"DL1CAB1234\",\n  \"puc_number\": \"PUC2026000123\",\n  \"cab_partner_name\": \"Sharma Travels\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/verification/pollution",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "verification",
+                "pollution"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "List Verification History",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/verification/history?page=1&limit=20",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "verification",
+                "history"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "20"
+                },
+                {
+                  "key": "verification_type",
+                  "value": "VEHICLE_RC",
+                  "disabled": true
+                },
+                {
+                  "key": "status",
+                  "value": "VERIFIED",
+                  "disabled": true
+                },
+                {
+                  "key": "vehicle_number",
+                  "value": "DL1CAB1234",
+                  "disabled": true
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Get Verification Record by ID",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/verification/{{verification_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "verification",
+                "{{verification_id}}"
               ]
             }
           },

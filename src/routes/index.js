@@ -5,6 +5,7 @@ const bookingRoutes = require('./app/booking.routes');
 const walletRoutes = require('./app/wallet.routes');
 const chatRoutes = require('./app/chat.routes');
 const driverRoutes = require('./app/driver.routes');
+const verificationRoutes = require('./app/verification.routes');
 const adminAuthRoutes = require('./admin/adminAuth.routes');
 const bookingController = require('../controllers/booking.controller');
 const validate = require('../middlewares/validate');
@@ -37,6 +38,9 @@ router.use('/chat', chatRoutes);
 
 // Driver module APIs
 router.use('/driver', driverRoutes);
+
+// KYC, Driver & Vehicle Verification APIs
+router.use('/verification', verificationRoutes);
 
 // Admin auth
 router.use('/admin/auth', adminAuthRoutes);

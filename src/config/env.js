@@ -40,8 +40,26 @@ const env = {
   },
 
   kyc: {
-    mode: (process.env.KYC_MODE || 'MOCK').toUpperCase(),
-    provider: (process.env.KYC_PROVIDER || 'surepass').toLowerCase(),
+    mode: (process.env.KYC_PROVIDER_MODE || process.env.KYC_MODE || (process.env.SANDBOX_API_KEY && process.env.SANDBOX_API_SECRET ? 'SANDBOX' : 'MOCK')).toUpperCase(),
+    providerMode: (
+      process.env.KYC_PROVIDER_MODE ||
+      (process.env.SANDBOX_API_KEY && process.env.SANDBOX_API_SECRET ? 'SANDBOX' : process.env.KYC_MODE || 'MOCK')
+    ).toUpperCase(),
+    vehicleRcProvider: (
+      process.env.VEHICLE_RC_PROVIDER ||
+      process.env.KYC_PROVIDER_MODE ||
+      (process.env.SANDBOX_API_KEY && process.env.SANDBOX_API_SECRET ? 'SANDBOX' : 'MOCK')
+    ).toUpperCase(),
+    provider: (process.env.KYC_PROVIDER || 'sandbox').toLowerCase(),
+    sandbox: {
+      baseUrl: (process.env.SANDBOX_BASE_URL || 'https://api.sandbox.co.in').replace(/\/+$/, ''),
+      apiKey: process.env.SANDBOX_API_KEY || '',
+      apiSecret: process.env.SANDBOX_API_SECRET || '',
+      apiVersion: process.env.SANDBOX_API_VERSION || '1.0.0',
+      dlPath: process.env.SANDBOX_DL_PATH || '/kyc/dl/verify',
+      rcPath: process.env.SANDBOX_RC_PATH || '/kyc/vehicle/rc/verify',
+      pucPath: process.env.SANDBOX_PUC_PATH || '/kyc/vehicle/puc/verify'
+    },
     surepassBaseUrl: process.env.SUREPASS_BASE_URL || '',
     surepassApiToken: process.env.SUREPASS_API_TOKEN || '',
     webhookSecret: process.env.KYC_WEBHOOK_SECRET || '',

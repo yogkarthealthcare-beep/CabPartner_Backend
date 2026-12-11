@@ -109,6 +109,21 @@ enum SettlementStatus {
   SETTLED
 }
 
+enum VerificationType {
+  AADHAAR
+  PAN
+  DL
+  VEHICLE_RC
+  POLLUTION_PUC
+}
+
+enum VerificationRecordStatus {
+  PENDING
+  VERIFIED
+  FAILED
+  EXPIRED
+}
+
 enum BookingStatus {
   DRAFT
   PUBLISHED
@@ -252,9 +267,10 @@ model User {
   savedBookings      SavedBooking[]
   ratingsGiven       Rating[]                @relation("RatingFromUser")
   ratingsReceived    Rating[]                @relation("RatingToUser")
-  sosAlerts          SosAlert[]
-  supportTickets     SupportTicket[]
-  driverEarnings     DriverEarning[]
+  sosAlerts            SosAlert[]
+  supportTickets       SupportTicket[]
+  driverEarnings       DriverEarning[]
+  verificationRecords  VerificationRecord[]
 
   @@unique([countryCode, phone])
   @@index([phone])
@@ -369,10 +385,11 @@ model Vehicle {
   createdAt         DateTime      @default(now())
   updatedAt         DateTime      @updatedAt
 
-  driver    User              @relation(fields: [driverId], references: [id], onDelete: Cascade)
-  category  VehicleCategory   @relation(fields: [categoryId], references: [id])
-  documents VehicleDocument[]
-  photos    VehiclePhoto[]
+  driver              User                 @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  category            VehicleCategory      @relation(fields: [categoryId], references: [id])
+  documents           VehicleDocument[]
+  photos              VehiclePhoto[]
+  verificationRecords VerificationRecord[]
 
   @@index([driverId])
   @@index([categoryId])
@@ -1158,4 +1175,38 @@ model AuditLog {
   @@index([entity, entityId])
   @@index([createdAt])
   @@map("audit_logs")
+}
+
+model VerificationRecord {
+  id                       String                   @id @default(uuid())
+  verificationType         VerificationType
+  referenceNumberMasked    String
+  referenceNumberEncrypted String?
+  status                   VerificationRecordStatus @default(PENDING)
+  isValid                  Boolean                  @default(false)
+  expiresAt                DateTime?
+  providerName             String
+  providerRefId            String?
+  driverId                 String?
+  vehicleId                String?
+  vehicleNumber            String?
+  cabPartnerName           String?
+  requestedById            String?
+  rawSummary               Json?
+  failureReason            String?
+  verifiedAt               DateTime?
+  createdAt                DateTime                 @default(now())
+  updatedAt                DateTime                 @updatedAt
+
+  driver  User?    @relation(fields: [driverId], references: [id], onDelete: SetNull)
+  vehicle Vehicle? @relation(fields: [vehicleId], references: [id], onDelete: SetNull)
+
+  @@index([verificationType])
+  @@index([status])
+  @@index([driverId])
+  @@index([vehicleId])
+  @@index([vehicleNumber])
+  @@index([requestedById])
+  @@index([createdAt])
+  @@map("verification_records")
 }
