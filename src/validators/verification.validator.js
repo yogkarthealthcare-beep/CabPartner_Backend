@@ -30,6 +30,11 @@ const aadhaarInitSchema = z
     mode: z
       .enum(['OTP', 'DIGILOCKER'])
       .optional(),
+    doc_types: z
+      .array(z.enum(['aadhaar', 'driving_license', 'pan']))
+      .min(1)
+      .max(3)
+      .optional(),
     redirect_url: z.string().trim().url('redirect_url must be a valid URL').optional(),
     consent: z
       .boolean()

@@ -178,7 +178,8 @@ async function initAadhaar({ reqUser, body }) {
   const initRes = await provider.aadhaarInit({
     mode,
     aadhaarNumber: body.aadhaar_number,
-    redirectUrl: body.redirect_url
+    redirectUrl: body.redirect_url,
+    docTypes: body.doc_types
   });
 
   const record = await prisma.verificationRecord.create({
@@ -195,6 +196,7 @@ async function initAadhaar({ reqUser, body }) {
       requestedById: reqUser.id,
       rawSummary: {
         flow: initRes.flow,
+        doc_types: initRes.docTypes || ['aadhaar'],
         aadhaar_last4: aadhaarLast4,
         reference_id: initRes.referenceId || initRes.sessionId,
         ...(initRes.authorizationUrl ? { authorization_url: initRes.authorizationUrl } : {}),
@@ -278,7 +280,8 @@ async function verifyAadhaar({ reqUser, body }) {
     referenceId: body.reference_id || pendingRec?.providerRefId,
     sessionId: body.session_id || pendingRec?.providerRefId,
     otp: body.otp,
-    aadhaarLast4
+    aadhaarLast4,
+    docTypes: pendingRec?.rawSummary?.doc_types
   });
 
   const now = new Date();

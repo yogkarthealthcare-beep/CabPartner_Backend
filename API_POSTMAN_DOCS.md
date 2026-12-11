@@ -1917,16 +1917,18 @@ AnonymiSes personal profile fields and revokes active tokens while preserving le
   "driver_id": "{{driver_id}}"
 }
 ```
-- **Request Body (DigiLocker Flow):**
+- **Request Body (DigiLocker Flow — Recommended for Live `SANDBOX` mode):**
 ```json
 {
   "mode": "DIGILOCKER",
+  "doc_types": ["aadhaar", "driving_license"],
   "redirect_url": "https://cabpartner.app/kyc/digilocker-callback",
   "consent": true,
   "consent_text_version": "v1.0",
   "driver_id": "{{driver_id}}"
 }
 ```
+> Note: UIDAI discontinued legacy Aadhaar OTP OKYC on `api.sandbox.co.in` (`410 AADHAAR_OKYC_DISCONTINUED`); use `mode: "DIGILOCKER"` in live `SANDBOX` mode (`doc_types` supports `"aadhaar"`, `"driving_license"`, `"pan"`).
 - **Sample Success Response (200 OK):**
 ```json
 {
