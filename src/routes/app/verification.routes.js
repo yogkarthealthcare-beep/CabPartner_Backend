@@ -11,6 +11,8 @@ const {
   verifyPollutionSchema,
   listVerificationHistorySchema,
   verificationIdParamSchema,
+  verifyVehicleComplianceDocSchema,
+  resubmitDocumentSchema,
 } = require('../../validators/verification.validator');
 
 const router = express.Router();
@@ -55,7 +57,33 @@ router.post(
   verificationController.verifyPollutionPuc
 );
 
-// /history MUST come before /:id so "history" is not treated as a UUID param
+router.post(
+  '/insurance',
+  validate({ body: verifyVehicleComplianceDocSchema }),
+  verificationController.verifyInsurance
+);
+
+router.post(
+  '/fitness',
+  validate({ body: verifyVehicleComplianceDocSchema }),
+  verificationController.verifyFitness
+);
+
+router.post(
+  '/permit',
+  validate({ body: verifyVehicleComplianceDocSchema }),
+  verificationController.verifyPermit
+);
+
+router.post(
+  '/resubmit',
+  validate({ body: resubmitDocumentSchema }),
+  verificationController.resubmitDocument
+);
+
+// /summary & /history MUST come before /:id so neither is treated as a UUID param
+router.get('/summary', verificationController.getKycSummary);
+
 router.get(
   '/history',
   validate({ query: listVerificationHistorySchema }),

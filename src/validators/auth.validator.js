@@ -33,13 +33,46 @@ const registerDocumentItemSchema = z.object({
   consentGiven: z.boolean().optional().default(true)
 });
 
-const registerSchema = z.object({
-  role: z.enum(['travelAgent', 'driver'], {
-    errorMap: () => ({ message: 'Role must be travelAgent or driver' })
-  }),
-  name: z.string().trim().min(2, 'Name must be at least 2 characters').max(100),
-  documents: z.array(registerDocumentItemSchema).optional().default([])
-});
+const registerSchema = z
+  .object({
+    role: z
+      .enum(['travelAgent', 'driver'], {
+        errorMap: () => ({ message: 'Role must be travelAgent or driver' })
+      })
+      .optional()
+      .default('travelAgent'),
+    name: z.string().trim().min(2, 'Name must be at least 2 characters').max(100).optional(),
+    full_name: z.string().trim().min(2, 'full_name must be at least 2 characters').max(100).optional(),
+    mobile_no: z.string().trim().min(7).max(20).optional(),
+    email: z.string().trim().email('Valid email is required').optional().or(z.literal('')),
+    agency_name: z.string().trim().min(2).max(150).optional(),
+    business_type: z.string().trim().min(2).max(80).optional(),
+    gst_number: z
+      .string()
+      .trim()
+      .transform((val) => (val ? val.toUpperCase() : val))
+      .refine((val) => !val || /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(val), {
+        message: 'Invalid 15-character GSTIN format'
+      })
+      .optional()
+      .or(z.literal('')),
+    state: z.string().trim().min(2).max(100).optional(),
+    city: z.string().trim().min(2).max(100).optional(),
+    address: z.string().trim().min(3).max(500).optional(),
+    pincode: z
+      .string()
+      .trim()
+      .regex(/^[1-9][0-9]{5}$/, 'pincode must be a valid 6-digit Indian PIN code')
+      .optional(),
+    terms_accepted: z.boolean().optional(),
+    privacy_accepted: z.boolean().optional(),
+    fcm_token: z.string().trim().min(10).max(500).optional(),
+    documents: z.array(registerDocumentItemSchema).optional().default([])
+  })
+  .refine((d) => Boolean(d.name || d.full_name), {
+    message: 'name or full_name is required',
+    path: ['name']
+  });
 
 const adminLoginSchema = z.object({
   email: z.string().trim().email('Valid email is required'),

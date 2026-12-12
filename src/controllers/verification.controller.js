@@ -132,6 +132,74 @@ const getVerificationById = asyncHandler(async (req, res) => {
   });
 });
 
+const getKycSummary = asyncHandler(async (req, res) => {
+  const data = await kycVerificationService.getKycSummary({
+    reqUser: req.user,
+    driverId: req.query.driver_id,
+  });
+
+  return sendSuccess(res, {
+    statusCode: 200,
+    message: 'KYC verification summary fetched successfully',
+    data,
+  });
+});
+
+const resubmitDocument = asyncHandler(async (req, res) => {
+  const data = await kycVerificationService.resubmitRejectedDocument({
+    reqUser: req.user,
+    body: req.body,
+  });
+
+  return sendSuccess(res, {
+    statusCode: 200,
+    message: 'Document resubmitted for verification',
+    data,
+  });
+});
+
+const verifyInsurance = asyncHandler(async (req, res) => {
+  const data = await kycVerificationService.verifyVehicleComplianceDoc({
+    reqUser: req.user,
+    docType: 'INSURANCE',
+    body: req.body,
+  });
+
+  return sendSuccess(res, {
+    statusCode: 200,
+    message: data.is_expired ? 'Vehicle insurance certificate is expired' : 'Vehicle insurance verified successfully',
+    data,
+  });
+});
+
+const verifyFitness = asyncHandler(async (req, res) => {
+  const data = await kycVerificationService.verifyVehicleComplianceDoc({
+    reqUser: req.user,
+    docType: 'FITNESS',
+    body: req.body,
+  });
+
+  return sendSuccess(res, {
+    statusCode: 200,
+    message: data.is_expired ? 'Vehicle fitness certificate is expired' : 'Vehicle fitness verified successfully',
+    data,
+  });
+});
+
+const verifyPermit = asyncHandler(async (req, res) => {
+  const data = await kycVerificationService.verifyVehicleComplianceDoc({
+    reqUser: req.user,
+    docType: 'PERMIT',
+    body: req.body,
+  });
+
+  return sendSuccess(res, {
+    statusCode: 200,
+    message: data.is_expired ? 'Commercial permit is expired' : 'Commercial permit verified successfully',
+    data,
+  });
+});
+
 module.exports = {
   verifyPan,
   initAadhaar,
@@ -141,4 +209,9 @@ module.exports = {
   verifyPollutionPuc,
   listVerificationHistory,
   getVerificationById,
+  getKycSummary,
+  resubmitDocument,
+  verifyInsurance,
+  verifyFitness,
+  verifyPermit,
 };

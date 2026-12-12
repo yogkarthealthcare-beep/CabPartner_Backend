@@ -1,5 +1,9 @@
 const express = require('express');
 const driverController = require('../../controllers/driver.controller');
+const bookingLifecycleController = require('../../controllers/bookingLifecycle.controller');
+const vehicleController = require('../../controllers/vehicle.controller');
+const dashboardController = require('../../controllers/dashboard.controller');
+const commercialController = require('../../controllers/commercial.controller');
 const validate = require('../../middlewares/validate');
 const { authenticate, authorizeRoles } = require('../../middlewares/auth');
 const { createSafeUploader } = require('../../config/uploads');
@@ -13,9 +17,24 @@ const {
   driverLocationSchema,
   deviceTokenSchema
 } = require('../../validators/driver.validator');
+const { listDriverTripsQuerySchema } = require('../../validators/bookingLifecycle.validator');
+const {
+  vehicleIdParamSchema,
+  listVehiclesQuerySchema,
+  createVehicleSchema,
+  updateVehicleSchema,
+  vehicleAvailabilitySchema,
+  vehicleDocumentUploadSchema,
+  dashboardQuerySchema
+} = require('../../validators/vehicle.validator');
+const {
+  bankAccountCreateSchema,
+  listPaginationSchema
+} = require('../../validators/commercial.validator');
 
 const router = express.Router();
 const profilePhotoUpload = createSafeUploader({ subdir: 'profiles', allowPdf: false, maxFiles: 1 });
+const vehicleDocUpload = createSafeUploader({ subdir: 'vehicle-docs', allowPdf: true, maxFiles: 1 });
 
 // Driver Auth
 router.post(
@@ -67,6 +86,13 @@ router.put(
 
 router.get('/onboarding-status', ...driverAuth, driverController.getOnboardingStatus);
 
+router.get(
+  '/trips',
+  ...driverAuth,
+  validate({ query: listDriverTripsQuerySchema }),
+  bookingLifecycleController.listDriverTrips
+);
+
 router.put(
   '/availability',
   ...driverAuth,
@@ -89,5 +115,80 @@ router.put(
 );
 
 router.delete('/account', ...driverAuth, driverController.deleteAccount);
+
+// Phase 2 Driver Dashboard & Vehicle Management
+router.get(
+  '/dashboard',
+  ...driverAuth,
+  validate({ query: dashboardQuerySchema }),
+  dashboardController.getDriverDashboard
+);
+
+router.get(
+  '/vehicles',
+  ...driverAuth,
+  validate({ query: listVehiclesQuerySchema }),
+  vehicleController.listVehicles
+);
+
+router.post(
+  '/vehicles',
+  ...driverAuth,
+  validate({ body: createVehicleSchema }),
+  vehicleController.createVehicle
+);
+
+router.get(
+  '/vehicles/:vehicleId',
+  ...driverAuth,
+  validate({ params: vehicleIdParamSchema }),
+  vehicleController.getVehicleById
+);
+
+router.put(
+  '/vehicles/:vehicleId',
+  ...driverAuth,
+  validate({ params: vehicleIdParamSchema, body: updateVehicleSchema }),
+  vehicleController.updateVehicle
+);
+
+router.delete(
+  '/vehicles/:vehicleId',
+  ...driverAuth,
+  validate({ params: vehicleIdParamSchema }),
+  vehicleController.deleteVehicle
+);
+
+router.post(
+  '/vehicles/:vehicleId/documents',
+  ...driverAuth,
+  vehicleDocUpload.single('file'),
+  validate({ params: vehicleIdParamSchema, body: vehicleDocumentUploadSchema }),
+  vehicleController.uploadVehicleDocument
+);
+
+router.patch(
+  '/vehicles/:vehicleId/availability',
+  ...driverAuth,
+  validate({ params: vehicleIdParamSchema, body: vehicleAvailabilitySchema }),
+  vehicleController.updateVehicleAvailability
+);
+
+// Phase 3 Driver Earnings & Bank Account Verification
+router.get(
+  '/earnings',
+  ...driverAuth,
+  validate({ query: listPaginationSchema }),
+  commercialController.listDriverEarnings
+);
+
+router.get('/bank-accounts', ...driverAuth, commercialController.listBankAccounts);
+
+router.post(
+  '/bank-accounts',
+  ...driverAuth,
+  validate({ body: bankAccountCreateSchema }),
+  commercialController.addBankAccount
+);
 
 module.exports = router;

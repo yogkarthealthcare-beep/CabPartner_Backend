@@ -7,6 +7,11 @@ const { toPublicUrl } = require('../config/uploads');
 const { parseUserDate } = require('../utils/dateFormat');
 const settingsService = require('./settings.service');
 const smsService = require('./sms.service');
+const {
+  ALL_ACCOUNT_STATUSES,
+  getAccountPermissions,
+  parseJwtExpirySeconds
+} = require('../utils/accountPermissions');
 
 function normalizePhone(countryCode, mobileNo) {
   const cc = String(countryCode || '+91').trim().startsWith('+')
@@ -59,6 +64,7 @@ function formatDriverProfile(user, extra = {}) {
     profile_photo: user.profilePhoto || null,
     profile_photo_url: user.profilePhoto ? toPublicUrl(user.profilePhoto) : null,
     cab_partner_name: user.cabPartnerName || 'SELF_OPERATED',
+    driver_type: user.driverType || 'SELF_DRIVEN',
     experience_years: user.experienceYears ?? null,
     languages: Array.isArray(user.languages) ? user.languages : [],
     service_cities: Array.isArray(user.serviceCities) ? user.serviceCities : [],
@@ -253,6 +259,9 @@ async function verifyDriverOtp({ country_code, mobile_no, otp }) {
     return {
       is_new_user: true,
       token: signRegistrationToken(normalized),
+      registration_token_expires_in_seconds: parseJwtExpirySeconds(env.jwt.regExpiresIn, 1800),
+      supported_roles: ['driver'],
+      mobile_verified: true,
       driver: null
     };
   }
@@ -280,7 +289,13 @@ async function verifyDriverOtp({ country_code, mobile_no, otp }) {
   return {
     is_new_user: false,
     token: signDriverToken(updated),
-    driver: formatDriverProfile(updated, { role_label: roleLabel })
+    token_expires_in_seconds: parseJwtExpirySeconds(env.jwt.expiresIn, 2592000),
+    mobile_verified: true,
+    supported_account_statuses: ALL_ACCOUNT_STATUSES,
+    driver: {
+      ...formatDriverProfile(updated, { role_label: roleLabel }),
+      permissions: getAccountPermissions(updated)
+    }
   };
 }
 
@@ -333,6 +348,7 @@ async function registerDriver({ countryCode, phone, body }) {
         address: body.address,
         pincode: body.pincode,
         cabPartnerName: body.cab_partner_name || 'SELF_OPERATED',
+        driverType: body.driver_type || 'SELF_DRIVEN',
         experienceYears: body.experience_years ?? null,
         languages: body.languages || [],
         serviceCities: body.service_cities || [],
@@ -390,7 +406,12 @@ async function registerDriver({ countryCode, phone, body }) {
 
   return {
     token: signDriverToken(created),
-    driver: formatDriverProfile(created, { role_label: roleLabel })
+    token_expires_in_seconds: parseJwtExpirySeconds(env.jwt.expiresIn, 2592000),
+    supported_account_statuses: ALL_ACCOUNT_STATUSES,
+    driver: {
+      ...formatDriverProfile(created, { role_label: roleLabel }),
+      permissions: getAccountPermissions(created)
+    }
   };
 }
 

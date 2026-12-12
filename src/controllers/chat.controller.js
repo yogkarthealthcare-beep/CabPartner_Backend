@@ -64,10 +64,34 @@ const approveBookingDriver = asyncHandler(async (req, res) => {
   });
 });
 
+const listConversations = asyncHandler(async (req, res) => {
+  const result = await chatService.listConversations({
+    reqUser: req.user,
+    query: req.query
+  });
+  return sendSuccess(res, {
+    message: 'Chat conversations fetched successfully',
+    data: result
+  });
+});
+
+const markConversationRead = asyncHandler(async (req, res) => {
+  const result = await chatService.markConversationRead({
+    conversationId: req.params.conversationId,
+    reqUser: req.user
+  });
+  return sendSuccess(res, {
+    message: 'Messages marked as read',
+    data: result
+  });
+});
+
 module.exports = {
   getGlobalQuickOptions,
   getBookingChatOptions,
   getBookingChatMessages,
   sendBookingChatMessage,
-  approveBookingDriver
+  approveBookingDriver,
+  listConversations,
+  markConversationRead
 };

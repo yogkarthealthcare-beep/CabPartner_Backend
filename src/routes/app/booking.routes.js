@@ -1,5 +1,7 @@
 const express = require('express');
 const bookingController = require('../../controllers/booking.controller');
+const bookingLifecycleController = require('../../controllers/bookingLifecycle.controller');
+const commercialController = require('../../controllers/commercial.controller');
 const chatController = require('../../controllers/chat.controller');
 const validate = require('../../middlewares/validate');
 const { authenticate, authorizeRoles } = require('../../middlewares/auth');
@@ -10,6 +12,17 @@ const {
   myPostedBookingsQuerySchema,
   bookingIdParamSchema
 } = require('../../validators/booking.validator');
+const {
+  bookingIdParamSchema: lifecycleBookingIdParamSchema,
+  acceptBookingSchema,
+  listApplicationsQuerySchema,
+  assignDriverSchema,
+  confirmAssignmentSchema,
+  arrivedAtPickupSchema,
+  startTripSchema,
+  completeTripSchema,
+  cancelBookingSchema
+} = require('../../validators/bookingLifecycle.validator');
 const {
   bookingIdParamSchema: chatBookingIdParamSchema,
   listChatMessagesQuerySchema,
@@ -103,6 +116,80 @@ router.post(
   '/:bookingId/chat/messages',
   validate({ params: chatBookingIdParamSchema, body: sendChatMessageSchema }),
   chatController.sendBookingChatMessage
+);
+
+// Phase 1 Booking Lifecycle (Apply, Assign, Confirm, Arrived, Start, Complete, Cancel, Timeline, Tracking)
+router.post(
+  '/:bookingId/accept',
+  authorizeRoles('driver'),
+  validate({ params: lifecycleBookingIdParamSchema, body: acceptBookingSchema }),
+  bookingLifecycleController.acceptBooking
+);
+
+router.get(
+  '/:bookingId/applications',
+  authorizeRoles('travelAgent', 'admin'),
+  validate({ params: lifecycleBookingIdParamSchema, query: listApplicationsQuerySchema }),
+  bookingLifecycleController.listApplications
+);
+
+router.post(
+  '/:bookingId/assign-driver',
+  authorizeRoles('travelAgent', 'admin'),
+  validate({ params: lifecycleBookingIdParamSchema, body: assignDriverSchema }),
+  bookingLifecycleController.assignDriver
+);
+
+router.post(
+  '/:bookingId/confirm-assignment',
+  authorizeRoles('driver', 'admin'),
+  validate({ params: lifecycleBookingIdParamSchema, body: confirmAssignmentSchema }),
+  bookingLifecycleController.confirmAssignment
+);
+
+router.post(
+  '/:bookingId/arrived',
+  authorizeRoles('driver', 'admin'),
+  validate({ params: lifecycleBookingIdParamSchema, body: arrivedAtPickupSchema }),
+  bookingLifecycleController.markArrived
+);
+
+router.post(
+  '/:bookingId/start',
+  authorizeRoles('driver', 'admin'),
+  validate({ params: lifecycleBookingIdParamSchema, body: startTripSchema }),
+  bookingLifecycleController.startTrip
+);
+
+router.post(
+  '/:bookingId/complete',
+  authorizeRoles('driver', 'admin'),
+  validate({ params: lifecycleBookingIdParamSchema, body: completeTripSchema }),
+  bookingLifecycleController.completeTrip
+);
+
+router.post(
+  '/:bookingId/cancel',
+  validate({ params: lifecycleBookingIdParamSchema, body: cancelBookingSchema }),
+  bookingLifecycleController.cancelBooking
+);
+
+router.get(
+  '/:bookingId/timeline',
+  validate({ params: lifecycleBookingIdParamSchema }),
+  bookingLifecycleController.getTimeline
+);
+
+router.get(
+  '/:bookingId/tracking',
+  validate({ params: lifecycleBookingIdParamSchema }),
+  bookingLifecycleController.getTracking
+);
+
+router.get(
+  '/:bookingId/settlement',
+  validate({ params: lifecycleBookingIdParamSchema }),
+  commercialController.getBookingSettlement
 );
 
 module.exports = router;

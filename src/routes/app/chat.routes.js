@@ -14,4 +14,8 @@ router.get(
   chatController.getGlobalQuickOptions
 );
 
+router.get('/conversations', chatController.listConversations);
+
+router.patch('/conversations/:conversationId/read', chatController.markConversationRead);
+
 module.exports = router;

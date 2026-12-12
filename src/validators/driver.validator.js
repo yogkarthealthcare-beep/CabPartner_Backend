@@ -67,6 +67,7 @@ const driverRegisterSchema = z.object({
     .trim()
     .regex(/^[1-9][0-9]{5}$/, 'pincode must be a valid 6-digit Indian PIN code'),
   cab_partner_name: z.string().trim().min(2).max(120).optional().default('SELF_OPERATED'),
+  driver_type: z.string().trim().min(2).max(50).optional().default('SELF_DRIVEN'),
   experience_years: z.preprocess(
     (v) => (v === undefined || v === null || v === '' ? undefined : Number(v)),
     z.number().int().min(0).max(60).optional()

@@ -21,6 +21,7 @@ router.post(
   authController.register
 );
 router.get('/me', authenticate(), authController.getMe);
+router.post('/refresh', authenticate(), authController.refresh);
 router.post('/logout', authenticate(), authController.logout);
 
 module.exports = router;

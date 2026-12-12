@@ -7,6 +7,11 @@ const chatRoutes = require('./app/chat.routes');
 const driverRoutes = require('./app/driver.routes');
 const verificationRoutes = require('./app/verification.routes');
 const otpRelayRoutes = require('./app/otpRelay.routes');
+const agentRoutes = require('./app/agent.routes');
+const notificationRoutes = require('./app/notification.routes');
+const masterRoutes = require('./app/master.routes');
+const paymentRoutes = require('./app/payment.routes');
+const subscriptionRoutes = require('./app/subscription.routes');
 const adminAuthRoutes = require('./admin/adminAuth.routes');
 const bookingController = require('../controllers/booking.controller');
 const validate = require('../middlewares/validate');
@@ -45,6 +50,19 @@ router.use('/verification', verificationRoutes);
 
 // Token-free public OTP APIs
 router.use('/otp', otpRelayRoutes);
+
+// Agent profile, dashboard, device token & account deletion
+router.use('/agent', agentRoutes);
+
+// Notifications
+router.use('/notifications', notificationRoutes);
+
+// Master Data (public)
+router.use('/master', masterRoutes);
+
+// Payments & Subscriptions
+router.use('/payments', paymentRoutes);
+router.use('/subscriptions', subscriptionRoutes);
 
 // Admin auth
 router.use('/admin/auth', adminAuthRoutes);

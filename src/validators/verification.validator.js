@@ -141,6 +141,42 @@ const verificationIdParamSchema = z.object({
   id: z.string().uuid('Verification ID must be a valid UUID'),
 });
 
+const verifyVehicleComplianceDocSchema = z.object({
+  vehicle_number: z
+    .string({ required_error: 'vehicle_number is required' })
+    .trim()
+    .transform(normalizeVehicleNumber)
+    .refine((val) => /^[A-Z0-9]{6,15}$/.test(val), {
+      message: 'vehicle_number must be 6-15 uppercase alphanumeric characters',
+    }),
+  certificate_number: z.string().trim().min(4).max(60).optional(),
+  policy_number: z.string().trim().min(4).max(60).optional(),
+  permit_number: z.string().trim().min(4).max(60).optional(),
+  expiry_date: z.string().trim().optional(),
+  vehicle_id: uuidOptional,
+  driver_id: uuidOptional,
+});
+
+const resubmitDocumentSchema = z.object({
+  doc_type: z.enum([
+    'AADHAAR',
+    'PAN',
+    'DL',
+    'RC',
+    'INSURANCE',
+    'PUC',
+    'FITNESS',
+    'PERMIT',
+    'OWNER_DECLARATION',
+    'BANK',
+  ]),
+  vehicle_id: uuidOptional,
+  document_number: z.string().trim().min(4).max(60).optional(),
+  file_url: z.string().trim().min(1).optional(),
+  expiry_date: z.string().trim().optional(),
+  correction_notes: z.string().trim().max(500).optional(),
+});
+
 module.exports = {
   verifyPanSchema,
   aadhaarInitSchema,
@@ -150,4 +186,6 @@ module.exports = {
   verifyPollutionSchema,
   listVerificationHistorySchema,
   verificationIdParamSchema,
+  verifyVehicleComplianceDocSchema,
+  resubmitDocumentSchema,
 };

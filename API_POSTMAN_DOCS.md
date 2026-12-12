@@ -79,15 +79,18 @@ if (json && json.success && json.data && json.data.token) {
 | Driver Auth, Profile & Availability | 12 | `POST /api/driver/auth/send-otp`, `POST /api/driver/auth/verify-otp`, `POST /api/driver/auth/logout`, `POST /api/driver/register`, `GET /api/driver/profile`, `PUT /api/driver/profile`, `PUT /api/driver/profile/photo`, `GET /api/driver/onboarding-status`, `PUT /api/driver/availability`, `PUT /api/driver/location`, `PUT /api/driver/device-token`, `DELETE /api/driver/account` *(also mounted under `/api/v1/driver`)* |
 | KYC, Driver & Vehicle Verification | 8 | `POST /api/verification/pan`, `POST /api/verification/aadhaar/init`, `POST /api/verification/aadhaar/verify`, `POST /api/verification/dl`, `POST /api/verification/vehicle-rc`, `POST /api/verification/pollution`, `GET /api/verification/history`, `GET /api/verification/:id` *(also mounted under `/api/v1/verification`)* |
 | Token-Free Mobile OTP Verification | 2 | `POST /api/otp/send`, `POST /api/otp/verify` *(public, no token required; also mounted under `/api/v1/otp`)* |
+| Session & Registration Extensions | 1 | `POST /api/v1/auth/refresh`, enhanced `POST /api/v1/auth/register` (Agency/GST fields) & `POST /api/driver/register` (`driver_type`, `permissions`) |
+| Complete Booking Lifecycle (Phase 1) | 11 | `POST /api/bookings/:bookingId/accept`, `GET /api/bookings/:bookingId/applications`, `POST /api/bookings/:bookingId/assign-driver`, `POST /api/bookings/:bookingId/confirm-assignment`, `GET /api/driver/trips`, `POST /api/bookings/:bookingId/arrived`, `POST /api/bookings/:bookingId/start`, `POST /api/bookings/:bookingId/complete`, `POST /api/bookings/:bookingId/cancel`, `GET /api/bookings/:bookingId/timeline`, `GET /api/bookings/:bookingId/tracking` *(all mounted at `/api/...` & `/api/v1/...`)* |
+| Driver Vehicles & Compliance (Phase 2) | 7 | `GET /api/driver/vehicles`, `POST /api/driver/vehicles`, `GET /api/driver/vehicles/:vehicleId`, `PUT /api/driver/vehicles/:vehicleId`, `DELETE /api/driver/vehicles/:vehicleId`, `POST /api/driver/vehicles/:vehicleId/documents`, `PATCH /api/driver/vehicles/:vehicleId/availability` |
+| Agent & Driver Dashboards + Profiles (Phase 2) | 9 | `GET /api/agent/dashboard`, `GET /api/driver/dashboard`, `GET /api/agent/profile`, `PUT /api/agent/profile`, `PUT /api/agent/profile/photo`, `POST /api/agent/change-mobile`, `PUT /api/agent/device-token`, `DELETE /api/agent/account`, `GET /api/chat/conversations`, `PATCH /api/chat/conversations/:conversationId/read` |
+| Notifications & Master Data (Phase 2) | 11 | `GET /api/notifications`, `GET /api/notifications/unread-count`, `PATCH /api/notifications/:notificationId/read`, `PATCH /api/notifications/read-all`, `GET /api/master/countries`, `GET /api/master/states`, `GET /api/master/cities`, `GET /api/master/vehicle-categories`, `GET /api/master/trip-types`, `GET /api/master/payment-terms`, `GET /api/master/cancellation-reasons` |
+| Payments, Payouts, Bank & Subscriptions (Phase 3) | 13 | `POST /api/payments/create-order`, `POST /api/payments/verify`, `GET /api/payments/:paymentId`, `GET /api/driver/earnings`, `GET /api/driver/bank-accounts`, `POST /api/driver/bank-accounts`, `POST /api/wallet/withdraw`, `GET /api/wallet/withdrawals`, `GET /api/bookings/:bookingId/settlement`, `GET /api/subscriptions/plans`, `GET /api/subscriptions/current`, `POST /api/subscriptions/purchase`, `GET /api/subscriptions/history` |
+| KYC Summary, Resubmission & Vehicle Docs (Phase 3) | 5 | `GET /api/verification/summary`, `POST /api/verification/resubmit`, `POST /api/verification/insurance`, `POST /api/verification/fitness`, `POST /api/verification/permit` |
 
-### Pending Modules (Schema Exists in `prisma/schema.prisma`, Routes Not Yet Implemented)
-The following database tables exist in `prisma/schema.prisma`, **but do not have route/controller implementations yet** (scheduled for Phases 2–7):
-- **Phase 2 — Driver KYC & Document Verification:** Consent, Aadhaar OTP, PAN, Bank Account, DL verification (`/api/driver/verification/*`)
-- **Phase 3 — Vehicles & Compliance Docs:** Vehicle CRUD, RC verification, PUC/Insurance/Permit/Fitness/Owner Declaration, Vehicle Photos, Secure Document Download (`/api/driver/vehicles/*`, `/api/driver/documents/*`), Expiry Cron
-- **Phase 4 — Driver Bookings & Trip Execution:** Available/assigned bookings, atomic selection, withdraw, chat integration, arrived/OTP start/complete/cancel
-- **Phase 5 — Earnings, Wallet, Payouts, Ratings, SOS, Support & Notifications**
-- **Phase 6 — Admin Driver Management, Review Queue & Audit Logs** (`/api/admin/drivers/*`, `/api/admin/kyc/*`, `/api/admin/driver-selections/*`, `/api/admin/driver-payouts/*`, `/api/admin/sos-alerts`)
-- **Phase 7 — Demo Seed, Full `/docs` Suite (`API_DOCUMENTATION.md`, `api_endpoints.json`, `openapi.json`, `api_spec.html`), Smoke Tests**
+### Notes on Architecture & Pending Items
+- **Real-Time Chat & Push Notifications:** Chat uses booking-gated HTTP endpoints (`GET /api/chat/conversations`, `GET /api/bookings/:bookingId/chat/messages`, `POST /api/bookings/:bookingId/chat/messages`, `PATCH /api/chat/conversations/:conversationId/read`) + non-blocking FCM push notifications via `Notification` / `DeviceToken` (`FCM_MODE=mock|live`); no raw WebSocket server is mounted.
+- **Account Statuses & Permissions:** `PENDING_REVIEW`, `APPROVED`, `REJECTED`, `SUSPENDED`, `INACTIVE`, `DELETED` are returned alongside a computed `permissions` object on auth/profile responses.
+- **Remaining Admin-Only Endpoints:** Dedicated `/api/admin/drivers/*`, `/api/admin/kyc/*`, `/api/admin/sos-alerts` panels remain separate from user/agent/driver endpoints.
 
 ---
 
@@ -2206,3 +2209,173 @@ AnonymiSes personal profile fields and revokes active tokens while preserving le
   "data": null
 }
 ```
+
+---
+
+### Module K: Complete Booking Lifecycle (Phase 1 — `/api/bookings` & `/api/driver/trips`)
+
+> **Prefix Note:** Every route below is mounted on BOTH `/api/...` and `/api/v1/...`. All date/time fields in responses use `DD-MM-YYYY HH:mm` (`Asia/Kolkata`).
+
+#### 51. Driver Apply / Accept Booking
+- **Method & URL:** `POST {{base_url}}/api/bookings/{{booking_id}}/accept`
+- **Auth & Role:** Bearer JWT (`driver`, must have `account_status: APPROVED` and `is_available: true`)
+- **Request Body:**
+```json
+{
+  "vehicle_id": "{{vehicle_id}}",
+  "offered_price": 3200,
+  "offered_commission": 300,
+  "notes": "Available near pickup point"
+}
+```
+> All fields optional. Prevents duplicate applications (`409 DUPLICATE_APPLICATION`) and checks booking is open (`FOR UPDATE` row lock).
+- **Sample Response (`201 Created`):** `{ "success": true, "message": "Booking application submitted successfully", "data": { "application_id": "...", "booking_id": "...", "driver_id": "...", "application_status": "PENDING_APPROVAL", "applied_at": "12-12-2026 12:30" } }`
+
+#### 52. List Booking Applicants
+- **Method & URL:** `GET {{base_url}}/api/bookings/{{booking_id}}/applications?page=1&limit=20`
+- **Auth & Role:** Bearer JWT (`travelAgent` booking creator or `admin`)
+- **Query Params:** `page` (default `1`), `limit` (default `20`), `cursor`, `status` (`PENDING_APPROVAL` | `APPROVED` | `REJECTED` | `WITHDRAWN`)
+- **Sample Response (`200 OK`):** Returns `items` with `driver_id`, `driver_name`, `profile_photo_url`, `rating`, `verification_status`, `experience_years`, `vehicle_details`, `application_status`, `offered_price`, `notes`, `applied_at`, plus `pagination`.
+
+#### 53. Agent Assign Driver (Atomic)
+- **Method & URL:** `POST {{base_url}}/api/bookings/{{booking_id}}/assign-driver`
+- **Auth & Role:** Bearer JWT (`travelAgent` booking creator or `admin`)
+- **Request Body:**
+```json
+{
+  "driver_id": "{{driver_id}}",
+  "vehicle_id": "{{vehicle_id}}",
+  "require_driver_confirmation": false,
+  "remarks": "Confirmed for morning pickup"
+}
+```
+> Uses `SELECT ... FOR UPDATE` to prevent double assignment (`409 BOOKING_ALREADY_ASSIGNED`), enables chat (`chat_enabled: true`), rejects competing pending applications, and returns `trip_start_otp` for passenger verification.
+
+#### 54. Driver Confirm Assignment
+- **Method & URL:** `POST {{base_url}}/api/bookings/{{booking_id}}/confirm-assignment`
+- **Auth & Role:** Bearer JWT (`driver` assigned to booking or `admin`)
+- **Request Body:** `{ "remarks": "On my way" }`
+- **Response (`200 OK`):** Confirms `DRIVER_APPROVED` → `CONFIRMED` (idempotent if already `CONFIRMED`).
+
+#### 55. Driver My Trips
+- **Method & URL:** `GET {{base_url}}/api/driver/trips?status=ALL&page=1&limit=20`
+- **Auth & Role:** Bearer JWT (`driver`)
+- **Query Params:** `status` (`ALL` | `UPCOMING` | `CONFIRMED` | `ACTIVE` | `COMPLETED` | `CANCELLED`), `from_date`, `to_date`, `search`, `page`, `limit`, `cursor`
+- **Response (`200 OK`):** Returns `{ items, summary: { total, upcoming, active, completed, cancelled }, pagination }`.
+
+#### 56. Driver Arrived at Pickup
+- **Method & URL:** `POST {{base_url}}/api/bookings/{{booking_id}}/arrived`
+- **Auth & Role:** Bearer JWT (assigned `driver` or `admin`)
+- **Request Body:** `{ "latitude": 28.5562, "longitude": 77.1000, "remarks": "Parked at Gate 2" }`
+
+#### 57. Start Trip (Optional Passenger OTP)
+- **Method & URL:** `POST {{base_url}}/api/bookings/{{booking_id}}/start`
+- **Auth & Role:** Bearer JWT (assigned `driver` or `admin`)
+- **Request Body:** `{ "latitude": 28.5562, "longitude": 77.1000, "otp": "4821", "remarks": "Passenger boarded" }`
+> Prevents duplicate start (`409 TRIP_ALREADY_STARTED`).
+
+#### 58. Complete Trip (Server-Side Fare & Commission Calculation)
+- **Method & URL:** `POST {{base_url}}/api/bookings/{{booking_id}}/complete`
+- **Auth & Role:** Bearer JWT (assigned `driver` or `admin`)
+- **Request Body:**
+```json
+{
+  "actual_distance_km": 42.5,
+  "extra_charges": 100,
+  "toll_charges": 120,
+  "parking_charges": 50,
+  "waiting_charges": 0,
+  "payment_mode": "ONLINE",
+  "cash_collected": 0,
+  "latitude": 28.6139,
+  "longitude": 77.2090,
+  "remarks": "Dropped safely"
+}
+```
+> Atomically computes `final_fare`, `platform_commission`, `driver_earnings`, writes `DriverEarning` and `FinancialAuditLog`.
+
+#### 59. Cancel Booking
+- **Method & URL:** `POST {{base_url}}/api/bookings/{{booking_id}}/cancel`
+- **Auth & Role:** Bearer JWT (booking creator, assigned `driver`, or `admin`)
+- **Request Body:** `{ "reason": "Customer plan changed", "remarks": "Cancelled 3 hours before pickup" }`
+> Calculates `cancellation_charges` & `refund_eligible` from `app_settings`, increments driver `cancellationCount` if cancelled post-assignment by driver.
+
+#### 60. Booking Timeline
+- **Method & URL:** `GET {{base_url}}/api/bookings/{{booking_id}}/timeline`
+- **Auth & Role:** Bearer JWT (booking creator, assigned `driver`, applicant, or `admin`)
+
+#### 61. Booking Live Tracking
+- **Method & URL:** `GET {{base_url}}/api/bookings/{{booking_id}}/tracking`
+- **Auth & Role:** Bearer JWT (booking creator, assigned `driver`, or `admin`; returns `403 TRACKING_UNAVAILABLE` once `COMPLETED` or `CANCELLED`).
+
+---
+
+### Module L: Driver Vehicles & Dashboards (Phase 2)
+
+- **Vehicles CRUD & Availability (`driver`):**
+  - `GET {{base_url}}/api/driver/vehicles?page=1&limit=20`
+  - `POST {{base_url}}/api/driver/vehicles` `{ "vehicle_number": "DL1CAB1234", "brand": "Maruti Suzuki", "model": "Ertiga", "vehicle_category": "SUV", "manufacturing_year": 2023, "seating_capacity": 6, "fuel_type": "CNG", "ac_available": true, "color": "White", "ownership_type": "OWNED" }`
+  - `GET {{base_url}}/api/driver/vehicles/{{vehicle_id}}`
+  - `PUT {{base_url}}/api/driver/vehicles/{{vehicle_id}}`
+  - `DELETE {{base_url}}/api/driver/vehicles/{{vehicle_id}}` *(blocked with `409 VEHICLE_IN_ACTIVE_BOOKING` if on an active trip)*
+  - `POST {{base_url}}/api/driver/vehicles/{{vehicle_id}}/documents` *(multipart `file` or JSON `file_url` with `doc_type`: `RC|INSURANCE|PUC|FITNESS|PERMIT|OWNER_DECLARATION` or `photo_type`: `FRONT|BACK|LEFT|RIGHT|INTERIOR|NUMBER_PLATE`, `document_number`, `issue_date`, `expiry_date`)*
+  - `PATCH {{base_url}}/api/driver/vehicles/{{vehicle_id}}/availability` `{ "is_available": true }`
+- **Dashboards:**
+  - `GET {{base_url}}/api/agent/dashboard?range=ALL` (`ALL` | `TODAY` | `THIS_WEEK` | `THIS_MONTH` | `CUSTOM&from_date=...&to_date=...`)
+  - `GET {{base_url}}/api/driver/dashboard?range=ALL`
+
+---
+
+### Module M: Travel Agent Profile, Chat Inbox, Notifications & Master Data (Phase 2)
+
+- **Session Refresh:** `POST {{base_url}}/api/v1/auth/refresh` (Bearer JWT → returns fresh 30d `token`)
+- **Travel Agent Profile & Account (`travelAgent` / `admin`):**
+  - `GET {{base_url}}/api/agent/profile`
+  - `PUT {{base_url}}/api/agent/profile` `{ "full_name": "...", "email": "...", "agency_name": "...", "business_type": "...", "gst_number": "...", "address": "...", "city": "...", "state": "...", "pincode": "110001" }`
+  - `PUT {{base_url}}/api/agent/profile/photo` *(multipart `form-data`, field: `photo`, jpg/jpeg/png max 5MB)*
+  - `POST {{base_url}}/api/agent/change-mobile` `{ "country_code": "+91", "new_mobile_no": "9876543211", "otp_code": "123456" }` *(OTP must be sent via `/api/otp/send` with `purpose: "ChangeMobile"`)*
+  - `PUT {{base_url}}/api/agent/device-token` `{ "fcm_token": "...", "platform": "ANDROID" }`
+  - `DELETE {{base_url}}/api/agent/account` *(blocked with `409 ACTIVE_BOOKINGS_EXIST` while active trips exist)*
+- **Chat Inbox & Read Status:**
+  - `GET {{base_url}}/api/chat/conversations?page=1&limit=20`
+  - `PATCH {{base_url}}/api/chat/conversations/{{booking_id}}/read`
+- **Notifications:**
+  - `GET {{base_url}}/api/notifications?page=1&limit=20` *(returns `items`, `unread_count`, `pagination`)*
+  - `GET {{base_url}}/api/notifications/unread-count`
+  - `PATCH {{base_url}}/api/notifications/{{notification_id}}/read`
+  - `PATCH {{base_url}}/api/notifications/read-all`
+- **Public Master Data (No Auth Required):**
+  - `GET {{base_url}}/api/master/countries`
+  - `GET {{base_url}}/api/master/states?search=`
+  - `GET {{base_url}}/api/master/cities?state=Delhi`
+  - `GET {{base_url}}/api/master/vehicle-categories`
+  - `GET {{base_url}}/api/master/trip-types`
+  - `GET {{base_url}}/api/master/payment-terms`
+  - `GET {{base_url}}/api/master/cancellation-reasons`
+
+---
+
+### Module N: Payments, Payouts, Bank Accounts, Subscriptions & KYC Compliance (Phase 3)
+
+- **Payments (`RAZORPAY` / `MOCK` via `PAYMENT_MODE`):**
+  - `POST {{base_url}}/api/payments/create-order` `{ "amount": 1000, "purpose": "WALLET_TOPUP", "idempotency_key": "topup-001" }`
+  - `POST {{base_url}}/api/payments/verify` `{ "payment_id": "...", "gateway_order_id": "...", "gateway_payment_id": "...", "gateway_signature": "..." }` *(HMAC-SHA256 verified in Razorpay mode, atomic wallet credit + idempotency)*
+  - `GET {{base_url}}/api/payments/{{payment_id}}`
+- **Driver Earnings, Bank Accounts & Withdrawals:**
+  - `GET {{base_url}}/api/driver/earnings?page=1&limit=20`
+  - `GET {{base_url}}/api/driver/bank-accounts`
+  - `POST {{base_url}}/api/driver/bank-accounts` `{ "account_holder_name": "Rajesh Kumar", "account_number": "123456789012", "ifsc": "HDFC0001234", "bank_name": "HDFC Bank", "is_primary": true }`
+  - `POST {{base_url}}/api/wallet/withdraw` `{ "amount": 500, "bank_account_id": "..." }` *(atomic balance check + `FOR UPDATE` row lock)*
+  - `GET {{base_url}}/api/wallet/withdrawals?page=1&limit=20`
+  - `GET {{base_url}}/api/bookings/{{booking_id}}/settlement`
+- **Subscriptions:**
+  - `GET {{base_url}}/api/subscriptions/plans?role=driver`
+  - `GET {{base_url}}/api/subscriptions/current`
+  - `POST {{base_url}}/api/subscriptions/purchase` `{ "plan_id": "...", "payment_method": "WALLET" }`
+  - `GET {{base_url}}/api/subscriptions/history?page=1&limit=20`
+- **KYC Summary, Resubmission & Vehicle Compliance Checks:**
+  - `GET {{base_url}}/api/verification/summary`
+  - `POST {{base_url}}/api/verification/resubmit` `{ "doc_type": "PAN", "document_number": "ABCDE1234F", "correction_notes": "Re-uploaded clear scan" }`
+  - `POST {{base_url}}/api/verification/insurance` `{ "vehicle_number": "DL1CAB1234", "policy_number": "POL-2026-001" }`
+  - `POST {{base_url}}/api/verification/fitness` `{ "vehicle_number": "DL1CAB1234", "certificate_number": "FIT-2026-001" }`
+  - `POST {{base_url}}/api/verification/permit` `{ "vehicle_number": "DL1CAB1234", "permit_number": "PRM-2026-001" }`

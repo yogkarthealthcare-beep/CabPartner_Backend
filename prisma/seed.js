@@ -72,6 +72,9 @@ const DEFAULT_SETTINGS = [
   { key: 'max_daily_payout_amount', value: '50000', type: 'number', group: 'payout' },
   { key: 'driver_cancellation_penalty', value: '100', type: 'number', group: 'driver' },
   { key: 'driver_cancellation_limit', value: '3', type: 'number', group: 'driver' },
+  { key: 'default_commission_percent', value: '10', type: 'number', group: 'commission' },
+  { key: 'free_cancellation_hours', value: '2', type: 'number', group: 'cancellation' },
+  { key: 'cancellation_fee_percent', value: '10', type: 'number', group: 'cancellation' },
   {
     key: 'vehicle_required_docs',
     value: '["RC","PUC","INSURANCE","PERMIT","FITNESS"]',
@@ -123,6 +126,12 @@ const DEFAULT_VEHICLE_CATEGORIES = [
     name: 'SUV',
     seatingCapacity: 6,
     iconKey: 'vehicle_suv',
+    requiredDocs: ['RC', 'PUC', 'INSURANCE', 'PERMIT', 'FITNESS']
+  },
+  {
+    name: 'Luxury',
+    seatingCapacity: 4,
+    iconKey: 'vehicle_sedan',
     requiredDocs: ['RC', 'PUC', 'INSURANCE', 'PERMIT', 'FITNESS']
   },
   {
@@ -233,6 +242,56 @@ async function runSeed() {
         sortOrder: tpl.sortOrder,
         isActive: true
       }
+    });
+  }
+
+  const defaultPlans = [
+    {
+      code: 'DRIVER_STARTER',
+      name: 'Driver Starter',
+      price: 0,
+      durationDays: 30,
+      features: ['Up to 10 trips/month', 'Standard marketplace access', 'Standard support'],
+      bookingLimit: 10,
+      commissionRate: 12,
+      applicableRole: 'driver',
+      sortOrder: 1
+    },
+    {
+      code: 'DRIVER_PRO',
+      name: 'Driver Pro',
+      price: 499,
+      durationDays: 30,
+      features: ['Unlimited trip applications', 'Reduced 8% platform commission', 'Priority alerts'],
+      bookingLimit: 999,
+      commissionRate: 8,
+      applicableRole: 'driver',
+      sortOrder: 2
+    },
+    {
+      code: 'AGENT_GOLD',
+      name: 'Agent Gold',
+      price: 999,
+      durationDays: 30,
+      features: ['Unlimited booking posts', 'Featured marketplace listings', 'Dedicated priority support'],
+      bookingLimit: 999,
+      commissionRate: 5,
+      applicableRole: 'travelAgent',
+      sortOrder: 3
+    }
+  ];
+
+  for (const plan of defaultPlans) {
+    await prisma.subscriptionPlan.upsert({
+      where: { name: plan.name },
+      update: {
+        code: plan.code,
+        bookingLimit: plan.bookingLimit,
+        commissionRate: plan.commissionRate,
+        applicableRole: plan.applicableRole,
+        sortOrder: plan.sortOrder
+      },
+      create: plan
     });
   }
 

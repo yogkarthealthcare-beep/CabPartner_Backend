@@ -4,7 +4,9 @@ const timezone = require('dayjs/plugin/timezone');
 const prisma = require('../config/database');
 const AppError = require('../utils/AppError');
 const { paginatePrismaQuery } = require('../utils/pagination');
+const { toPublicUrl } = require('../config/uploads');
 const settingsService = require('./settings.service');
+const notificationService = require('./notification.service');
 
 dayjs.extend(utc);
 dayjs.extend(timezone);
@@ -306,6 +308,19 @@ async function sendBookingChatMessage({ bookingId, reqUser, body }) {
     }
   });
 
+  if (recipientId) {
+    notificationService
+      .createAndDispatchNotification({
+        userId: recipientId,
+        type: 'NEW_CHAT_MESSAGE',
+        title: `New message (${booking.bookingCode || booking.id})`,
+        body: finalText.slice(0, 120),
+        referenceId: booking.id,
+        data: { booking_id: booking.id, message_id: created.id }
+      })
+      .catch(() => {});
+  }
+
   const formatted = formatChatMessage(created);
 
   return {
@@ -372,6 +387,105 @@ async function approveBookingDriver({ bookingId, body, reqUser }) {
   };
 }
 
+async function listConversations({ reqUser, query }) {
+  const page = Math.max(1, parseInt(query.page, 10) || 1);
+  const limit = Math.min(100, Math.max(1, parseInt(query.limit, 10) || 20));
+
+  const where = {
+    assignedDriverId: { not: null },
+    ...(reqUser.role === 'admin'
+      ? {}
+      : {
+          OR: [{ creatorId: reqUser.id }, { assignedDriverId: reqUser.id }]
+        })
+  };
+
+  const paginated = await paginatePrismaQuery({
+    model: prisma.booking,
+    where,
+    include: {
+      creator: {
+        select: { id: true, name: true, profilePhoto: true, role: true }
+      },
+      assignedDriver: {
+        select: { id: true, name: true, profilePhoto: true, role: true }
+      },
+      bookingChatMessages: {
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: 1
+      }
+    },
+    orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
+    page,
+    limit,
+    cursor: query.cursor
+  });
+
+  const bookingIds = paginated.items.map((b) => b.id);
+  const unreadCounts = bookingIds.length
+    ? await prisma.bookingChatMessage.groupBy({
+        by: ['bookingId'],
+        where: {
+          bookingId: { in: bookingIds },
+          senderId: { not: reqUser.id },
+          readAt: null
+        },
+        _count: { _all: true }
+      })
+    : [];
+
+  const unreadMap = new Map(unreadCounts.map((u) => [u.bookingId, u._count._all]));
+
+  const items = paginated.items.map((b) => {
+    const isDriverCaller = b.assignedDriverId === reqUser.id;
+    const participant = isDriverCaller ? b.creator : b.assignedDriver;
+    const lastMsg = b.bookingChatMessages?.[0] || null;
+    const eligibility = evaluateChatEligibility(b);
+
+    return {
+      conversation_id: b.id,
+      booking_id: b.id,
+      booking_code: b.bookingCode,
+      booking_status: b.status,
+      participant_id: participant?.id || null,
+      participant_name: participant?.name || null,
+      participant_role: participant?.role || null,
+      profile_photo_url: participant?.profilePhoto ? toPublicUrl(participant.profilePhoto) : null,
+      last_message: lastMsg?.messageText || null,
+      last_message_time: lastMsg?.createdAt || null,
+      unread_count: unreadMap.get(b.id) || 0,
+      chat_enabled: eligibility.chat_enabled
+    };
+  });
+
+  return {
+    items,
+    pagination: paginated.pagination
+  };
+}
+
+async function markConversationRead({ conversationId, reqUser }) {
+  const booking = await resolveBookingOrThrow(conversationId);
+  assertAuthorizedForBookingChat(booking, reqUser);
+
+  const now = new Date();
+  const result = await prisma.bookingChatMessage.updateMany({
+    where: {
+      bookingId: booking.id,
+      senderId: { not: reqUser.id },
+      readAt: null
+    },
+    data: { readAt: now }
+  });
+
+  return {
+    conversation_id: booking.id,
+    booking_id: booking.id,
+    marked_count: result.count,
+    read_at: now
+  };
+}
+
 module.exports = {
   CHAT_GATE_ERROR_MESSAGE,
   DEFAULT_QUICK_MESSAGES,
@@ -380,5 +494,7 @@ module.exports = {
   getBookingChatMessages,
   sendBookingChatMessage,
   approveBookingDriver,
+  listConversations,
+  markConversationRead,
   formatChatMessage
 };

@@ -22,9 +22,15 @@ dayjs.extend(utc);
 dayjs.extend(timezone);
 
 const BOOKING_INCLUDE = {
-  creator: { select: { id: true, name: true, phone: true, role: true } },
+  creator: { select: { id: true, name: true, phone: true, agencyName: true, role: true } },
   adminCreator: { select: { id: true, name: true, email: true } },
+  assignedDriver: {
+    select: { id: true, name: true, phone: true, countryCode: true, profilePhoto: true, averageRating: true }
+  },
   vehicleCategory: { select: { id: true, name: true, seatingCapacity: true, iconKey: true } },
+  statusHistory: {
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }]
+  },
   walletTransactions: {
     orderBy: { createdAt: 'desc' }
   }
@@ -257,8 +263,24 @@ function formatBooking(booking) {
     customer_name: booking.customerName,
     customer_phone: booking.customerPhone,
     assigned_driver_id: booking.assignedDriverId || null,
+    assigned_vehicle_id: booking.assignedVehicleId || null,
     driver_approval_status: booking.driverApprovalStatus || 'PENDING',
     chat_enabled: evaluateChatEligibility(booking).chat_enabled,
+    arrived_at: booking.arrivedAt || null,
+    started_at: booking.startedAt || null,
+    completed_at: booking.completedAt || null,
+    final_distance_km: booking.finalDistanceKm !== null && booking.finalDistanceKm !== undefined ? Number(booking.finalDistanceKm) : null,
+    extra_charges: Number(booking.extraCharges || 0),
+    toll_charges: Number(booking.tollCharges || 0),
+    parking_charges: Number(booking.parkingCharges || 0),
+    waiting_charges: Number(booking.waitingCharges || 0),
+    final_fare: booking.finalFare !== null && booking.finalFare !== undefined ? Number(booking.finalFare) : null,
+    platform_commission: Number(booking.platformCommission || 0),
+    driver_earnings: booking.driverEarnings !== null && booking.driverEarnings !== undefined ? Number(booking.driverEarnings) : null,
+    payment_mode: booking.paymentMode || null,
+    payment_status: booking.paymentStatus || 'PENDING',
+    cancellation_charges: Number(booking.cancellationCharges || 0),
+    cancelled_at: booking.cancelledAt || null,
     refunded_amount: Number(booking.refundedAmount || 0),
     refund_status: booking.refundStatus || null,
     wallet_summary: {
@@ -271,6 +293,20 @@ function formatBooking(booking) {
     published_at: booking.publishedAt,
     created_at: booking.createdAt,
     updated_at: booking.updatedAt,
+    ...(booking.assignedDriver ? { assigned_driver: booking.assignedDriver } : {}),
+    ...(Array.isArray(booking.statusHistory)
+      ? {
+          timeline: booking.statusHistory.map((h) => ({
+            id: h.id,
+            from_status: h.fromStatus || null,
+            status: h.toStatus,
+            date_time: h.createdAt,
+            action_performed_by: h.changedBy || null,
+            role: h.role || null,
+            remarks: h.remarks || h.reason || null
+          }))
+        }
+      : {}),
     ...(booking.creator ? { creator: booking.creator } : {}),
     ...(booking.adminCreator ? { admin_creator: booking.adminCreator } : {}),
     ...(booking.vehicleCategory ? { vehicle_category: booking.vehicleCategory } : {})

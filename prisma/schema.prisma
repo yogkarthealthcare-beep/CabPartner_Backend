@@ -39,6 +39,8 @@ enum DriverAccountStatus {
   APPROVED
   REJECTED
   SUSPENDED
+  INACTIVE
+  DELETED
 }
 
 enum KycItemStatus {
@@ -129,6 +131,8 @@ enum BookingStatus {
   PUBLISHED
   DRIVER_APPROVED
   CONFIRMED
+  ARRIVED
+  STARTED
   CANCELLED
   COMPLETED
   open
@@ -218,6 +222,10 @@ model User {
   pincode               String?
   profilePhoto          String?
   cabPartnerName        String?
+  agencyName            String?
+  businessType          String?
+  gstNumber             String?
+  driverType            String?
   experienceYears       Int?
   languages             Json?
   serviceCities         Json?
@@ -233,6 +241,7 @@ model User {
   reviewedBy            String?
   reviewedAt            DateTime?
   isAvailable           Boolean             @default(false)
+  isInactive            Boolean             @default(false)
   isDemo                Boolean             @default(false)
   isDeleted             Boolean             @default(false)
   deletedAt             DateTime?
@@ -372,6 +381,8 @@ model Vehicle {
   seatingCapacity   Int?
   fuelType          String?
   acAvailable       Boolean       @default(true)
+  ownershipType     String?
+  isAvailable       Boolean       @default(true)
   ownerName         String?
   vehicleClass      String?
   registrationDate  DateTime?     @db.Date
@@ -497,26 +508,43 @@ model Booking {
   paymentTerms       Json?
   customerName       String?
   customerPhone      String?
-  assignedDriverId      String?
-  driverApprovalStatus  DriverApprovalStatus @default(PENDING)
-  driverApprovedAt      DateTime?
-  driverApprovedBy      String?
-  chatEnabled           Boolean              @default(false)
-  tripStartOtpHash      String?
-  tripStartOtpExpiresAt DateTime?
-  arrivedAt             DateTime?
-  finalDistanceKm       Decimal?             @db.Decimal(10, 2)
-  tollCharges           Decimal              @default(0) @db.Decimal(12, 2)
-  parkingCharges        Decimal              @default(0) @db.Decimal(12, 2)
-  waitingCharges        Decimal              @default(0) @db.Decimal(12, 2)
-  paymentMode           String?
-  cashCollected         Decimal              @default(0) @db.Decimal(12, 2)
-  currentStage          Int                  @default(1)
-  status             BookingStatus @default(DRAFT)
-  publishedAt        DateTime?
-  refundedAmount     Decimal       @default(0) @db.Decimal(12, 2)
-  refundStatus       String?
-  cancellationReason String?
+  assignedDriverId          String?
+  assignedVehicleId         String?
+  driverApprovalStatus      DriverApprovalStatus @default(PENDING)
+  driverApprovedAt          DateTime?
+  driverApprovedBy          String?
+  chatEnabled               Boolean              @default(false)
+  requireDriverConfirmation Boolean              @default(false)
+  tripStartOtpHash          String?
+  tripStartOtpEncrypted     String?
+  tripStartOtpExpiresAt     DateTime?
+  arrivedAt                 DateTime?
+  arrivedLat                Decimal?             @db.Decimal(10, 7)
+  arrivedLng                Decimal?             @db.Decimal(10, 7)
+  startLat                  Decimal?             @db.Decimal(10, 7)
+  startLng                  Decimal?             @db.Decimal(10, 7)
+  endLat                    Decimal?             @db.Decimal(10, 7)
+  endLng                    Decimal?             @db.Decimal(10, 7)
+  finalDistanceKm           Decimal?             @db.Decimal(10, 2)
+  tollCharges               Decimal              @default(0) @db.Decimal(12, 2)
+  parkingCharges            Decimal              @default(0) @db.Decimal(12, 2)
+  waitingCharges            Decimal              @default(0) @db.Decimal(12, 2)
+  extraCharges              Decimal              @default(0) @db.Decimal(12, 2)
+  finalFare                 Decimal?             @db.Decimal(12, 2)
+  platformCommission        Decimal              @default(0) @db.Decimal(12, 2)
+  driverEarnings            Decimal?             @db.Decimal(12, 2)
+  paymentMode               String?
+  paymentStatus             String               @default("PENDING")
+  cashCollected             Decimal              @default(0) @db.Decimal(12, 2)
+  currentStage              Int                  @default(1)
+  status                    BookingStatus        @default(DRAFT)
+  publishedAt               DateTime?
+  refundedAmount            Decimal              @default(0) @db.Decimal(12, 2)
+  refundStatus              String?
+  cancelledBy               String?
+  cancelledAt               DateTime?
+  cancellationReason        String?
+  cancellationCharges       Decimal              @default(0) @db.Decimal(12, 2)
   startedAt          DateTime?
   completedAt        DateTime?
   createdAt          DateTime      @default(now())
@@ -627,20 +655,30 @@ model Message {
 }
 
 model Payment {
-  id               String        @id @default(uuid())
-  bookingId        String
-  amount           Decimal       @db.Decimal(12, 2)
-  paymentLink      String?
-  gatewayOrderId   String?       @unique
-  gatewayPaymentId String?
-  status           PaymentStatus @default(pending)
-  paidAt           DateTime?
-  createdAt        DateTime      @default(now())
-  updatedAt        DateTime      @updatedAt
+  id                String        @id @default(uuid())
+  bookingId         String?
+  userId            String?
+  purpose           String        @default("BOOKING_PAYMENT")
+  provider          String        @default("RAZORPAY")
+  currency          String        @default("INR")
+  amount            Decimal       @db.Decimal(12, 2)
+  paymentLink       String?
+  gatewayOrderId    String?       @unique
+  gatewayPaymentId  String?       @unique
+  idempotencyKey    String?       @unique
+  receipt           String?
+  signatureVerified Boolean       @default(false)
+  metadata          Json?
+  failureReason     String?
+  status            PaymentStatus @default(pending)
+  paidAt            DateTime?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
 
-  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  booking Booking? @relation(fields: [bookingId], references: [id], onDelete: Cascade)
 
   @@index([bookingId])
+  @@index([userId])
   @@index([status])
   @@map("payments")
 }
@@ -700,15 +738,18 @@ model WalletTransaction {
 }
 
 model Payout {
-  id          String       @id @default(uuid())
-  userId      String
-  amount      Decimal      @db.Decimal(12, 2)
-  bankDetails Json
-  status      PayoutStatus @default(pending)
-  adminNote   String?
-  processedAt DateTime?
-  createdAt   DateTime     @default(now())
-  updatedAt   DateTime     @updatedAt
+  id             String       @id @default(uuid())
+  userId         String
+  bankAccountId  String?
+  amount         Decimal      @db.Decimal(12, 2)
+  bankDetails    Json
+  status         PayoutStatus @default(pending)
+  transactionRef String?
+  failureReason  String?
+  adminNote      String?
+  processedAt    DateTime?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -718,14 +759,19 @@ model Payout {
 }
 
 model SubscriptionPlan {
-  id           String   @id @default(uuid())
-  name         String   @unique
-  price        Decimal  @db.Decimal(12, 2)
-  durationDays Int
-  features     Json
-  isActive     Boolean  @default(true)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  id             String   @id @default(uuid())
+  code           String?  @unique
+  name           String   @unique
+  price          Decimal  @db.Decimal(12, 2)
+  durationDays   Int
+  features       Json
+  bookingLimit   Int?
+  commissionRate Decimal? @db.Decimal(5, 2)
+  applicableRole String   @default("ALL")
+  sortOrder      Int      @default(0)
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
 
   subscriptions Subscription[]
 
@@ -733,14 +779,16 @@ model SubscriptionPlan {
 }
 
 model Subscription {
-  id        String             @id @default(uuid())
-  userId    String
-  planId    String
-  startDate DateTime
-  endDate   DateTime
-  status    SubscriptionStatus @default(active)
-  createdAt DateTime           @default(now())
-  updatedAt DateTime           @updatedAt
+  id         String             @id @default(uuid())
+  userId     String
+  planId     String
+  paymentId  String?
+  amountPaid Decimal?           @db.Decimal(12, 2)
+  startDate  DateTime
+  endDate    DateTime
+  status     SubscriptionStatus @default(active)
+  createdAt  DateTime           @default(now())
+  updatedAt  DateTime           @updatedAt
 
   user User             @relation(fields: [userId], references: [id], onDelete: Cascade)
   plan SubscriptionPlan @relation(fields: [planId], references: [id])
@@ -751,18 +799,23 @@ model Subscription {
 }
 
 model Notification {
-  id        String   @id @default(uuid())
-  userId    String
-  title     String
-  body      String
-  isRead    Boolean  @default(false)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id          String    @id @default(uuid())
+  userId      String
+  type        String?
+  title       String
+  body        String
+  referenceId String?
+  data        Json?
+  isRead      Boolean   @default(false)
+  readAt      DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
   @@index([isRead])
+  @@index([createdAt])
   @@map("notifications")
 }
 
@@ -992,16 +1045,21 @@ model KycConsent {
 }
 
 model BookingDriverSelection {
-  id              String          @id @default(uuid())
-  bookingId       String
-  driverId        String
-  status          SelectionStatus @default(PENDING_APPROVAL)
-  selectedAt      DateTime        @default(now())
-  approvedBy      String?
-  approvedAt      DateTime?
-  rejectionReason String?
-  createdAt       DateTime        @default(now())
-  updatedAt       DateTime        @updatedAt
+  id                String          @id @default(uuid())
+  bookingId         String
+  driverId          String
+  vehicleId         String?
+  status            SelectionStatus @default(PENDING_APPROVAL)
+  offeredPrice      Decimal?        @db.Decimal(12, 2)
+  offeredCommission Decimal?        @db.Decimal(12, 2)
+  notes             String?
+  selectedAt        DateTime        @default(now())
+  driverConfirmedAt DateTime?
+  approvedBy        String?
+  approvedAt        DateTime?
+  rejectionReason   String?
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
 
   booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
   driver  User    @relation(fields: [driverId], references: [id], onDelete: Cascade)
@@ -1020,6 +1078,9 @@ model BookingStatusHistory {
   changedBy  String?
   role       String?
   reason     String?
+  remarks    String?
+  latitude   Decimal? @db.Decimal(10, 7)
+  longitude  Decimal? @db.Decimal(10, 7)
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
 
@@ -1211,4 +1272,29 @@ model VerificationRecord {
   @@index([requestedById])
   @@index([createdAt])
   @@map("verification_records")
+}
+
+model FinancialAuditLog {
+  id             String   @id @default(uuid())
+  userId         String?
+  bookingId      String?
+  paymentId      String?
+  payoutId       String?
+  action         String
+  amount         Decimal  @db.Decimal(12, 2)
+  currency       String   @default("INR")
+  balanceBefore  Decimal? @db.Decimal(12, 2)
+  balanceAfter   Decimal? @db.Decimal(12, 2)
+  referenceId    String?
+  idempotencyKey String?  @unique
+  metadata       Json?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([userId])
+  @@index([bookingId])
+  @@index([paymentId])
+  @@index([payoutId])
+  @@index([createdAt])
+  @@map("financial_audit_logs")
 }

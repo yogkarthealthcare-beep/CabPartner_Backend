@@ -12,6 +12,11 @@ const {
 } = require('../utils/crypto');
 const settingsService = require('./settings.service');
 const smsService = require('./sms.service');
+const {
+  ALL_ACCOUNT_STATUSES,
+  getAccountPermissions,
+  parseJwtExpirySeconds
+} = require('../utils/accountPermissions');
 
 function signUserToken(user) {
   return jwt.sign(
@@ -195,24 +200,50 @@ async function verifyOtp({ countryCode, phone, otp }) {
     return {
       isNewUser: true,
       token: registrationToken,
+      registrationTokenExpiresInSeconds: parseJwtExpirySeconds(env.jwt.regExpiresIn, 1800),
+      supportedRoles: ['travelAgent', 'driver'],
+      mobileVerified: true,
       user: null
     };
   }
 
   const token = signUserToken(user);
   const roleLabel = await settingsService.getRoleLabel(user.role);
+  const permissions = getAccountPermissions(user);
 
   return {
     isNewUser: false,
     token,
+    tokenExpiresInSeconds: parseJwtExpirySeconds(env.jwt.expiresIn, 2592000),
+    mobileVerified: true,
+    supportedAccountStatuses: ALL_ACCOUNT_STATUSES,
     user: {
       ...user,
-      roleLabel
+      roleLabel,
+      permissions
     }
   };
 }
 
-async function registerUser({ countryCode, phone, role, name, documents = [] }) {
+async function registerUser({
+  countryCode,
+  phone,
+  role = 'travelAgent',
+  name,
+  full_name,
+  email,
+  agency_name,
+  business_type,
+  gst_number,
+  state,
+  city,
+  address,
+  pincode,
+  terms_accepted,
+  privacy_accepted,
+  fcm_token,
+  documents = []
+}) {
   const existing = await prisma.user.findUnique({
     where: {
       countryCode_phone: { countryCode, phone }
@@ -220,10 +251,12 @@ async function registerUser({ countryCode, phone, role, name, documents = [] }) 
   });
 
   if (existing) {
-    throw new AppError('User is already registered with this phone number.', 409);
+    throw new AppError('User is already registered with this phone number.', 409, null, 'USER_ALREADY_EXISTS');
   }
 
+  const resolvedName = String(full_name || name || '').trim();
   const roleLabel = await settingsService.getRoleLabel(role);
+  const now = new Date();
   const welcomeTitle = await settingsService.renderTemplate(
     'welcome_notification_title',
     { role_label: roleLabel },
@@ -243,18 +276,46 @@ async function registerUser({ countryCode, phone, role, name, documents = [] }) 
       data: {
         countryCode,
         phone,
-        name: name.trim(),
+        name: resolvedName,
         role,
-        verificationStatus: 'pending'
+        email: email || null,
+        agencyName: agency_name || null,
+        businessType: business_type || null,
+        gstNumber: gst_number || null,
+        state: state || null,
+        city: city || null,
+        address: address || null,
+        pincode: pincode || null,
+        fcmToken: fcm_token || null,
+        termsAcceptedAt: terms_accepted ? now : null,
+        privacyAcceptedAt: privacy_accepted ? now : null,
+        lastLoginAt: now,
+        verificationStatus: 'pending',
+        accountStatus: role === 'travelAgent' ? 'APPROVED' : 'PENDING_REVIEW'
       }
     });
 
     await tx.wallet.create({
       data: {
         userId: user.id,
-        balance: 0
+        balance: 0,
+        currency: 'INR',
+        status: 'ACTIVE'
       }
     });
+
+    if (fcm_token) {
+      await tx.deviceToken.upsert({
+        where: { fcmToken: fcm_token },
+        update: { userId: user.id, isActive: true },
+        create: {
+          userId: user.id,
+          fcmToken: fcm_token,
+          platform: 'ANDROID',
+          isActive: true
+        }
+      });
+    }
 
     if (Array.isArray(documents) && documents.length > 0) {
       for (const doc of documents) {
@@ -269,7 +330,7 @@ async function registerUser({ countryCode, phone, role, name, documents = [] }) 
             docNumberEncrypted: isAadhaar ? null : encrypt(doc.docNumber),
             fileUrl: doc.fileUrl,
             status: 'pending',
-            consentGivenAt: doc.consentGiven ? new Date() : new Date()
+            consentGivenAt: doc.consentGiven ? now : now
           }
         });
       }
@@ -278,6 +339,7 @@ async function registerUser({ countryCode, phone, role, name, documents = [] }) 
     await tx.notification.create({
       data: {
         userId: user.id,
+        type: 'WELCOME',
         title: welcomeTitle,
         body: welcomeBody
       }
@@ -287,11 +349,15 @@ async function registerUser({ countryCode, phone, role, name, documents = [] }) 
   });
 
   const token = signUserToken(createdUser);
+  const permissions = getAccountPermissions(createdUser);
   return {
     token,
+    tokenExpiresInSeconds: parseJwtExpirySeconds(env.jwt.expiresIn, 2592000),
+    supportedAccountStatuses: ALL_ACCOUNT_STATUSES,
     user: {
       ...createdUser,
-      roleLabel
+      roleLabel,
+      permissions
     }
   };
 }
@@ -341,9 +407,22 @@ async function logout({ token, payload }) {
 
 async function getMe(reqUser) {
   const roleLabel = await settingsService.getRoleLabel(reqUser.role);
+  const permissions = reqUser.role === 'admin' ? null : getAccountPermissions(reqUser);
   return {
     ...reqUser,
-    roleLabel
+    roleLabel,
+    ...(permissions ? { permissions, supportedAccountStatuses: ALL_ACCOUNT_STATUSES } : {})
+  };
+}
+
+async function refreshToken(reqUser) {
+  if (!reqUser || !reqUser.id || reqUser.role === 'admin') {
+    throw new AppError('Token refresh is supported for authenticated users and drivers.', 400);
+  }
+  const token = signUserToken(reqUser);
+  return {
+    token,
+    tokenExpiresInSeconds: parseJwtExpirySeconds(env.jwt.expiresIn, 2592000)
   };
 }
 
@@ -353,5 +432,6 @@ module.exports = {
   registerUser,
   adminLogin,
   logout,
-  getMe
+  getMe,
+  refreshToken
 };

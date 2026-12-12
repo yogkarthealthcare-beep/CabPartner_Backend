@@ -621,6 +621,316 @@ async function getVerificationById({ reqUser, id }) {
   return formatVerificationRecord(record);
 }
 
+// #58 GET /api/verification/summary
+async function getKycSummary({ reqUser, driverId }) {
+  const targetDriverId =
+    reqUser.role === 'admin' && driverId ? driverId : reqUser.id;
+
+  const [driver, kyc, bankAccounts, vehicles] = await Promise.all([
+    prisma.user.findUnique({
+      where: { id: targetDriverId },
+      select: {
+        id: true,
+        name: true,
+        role: true,
+        verificationStatus: true,
+        accountStatus: true,
+        rejectionReason: true,
+      },
+    }),
+    prisma.driverKycDetails.findUnique({ where: { driverId: targetDriverId } }),
+    prisma.driverBankAccount.findMany({ where: { driverId: targetDriverId } }),
+    prisma.vehicle.findMany({
+      where: { driverId: targetDriverId, isActive: true },
+      include: { documents: true, photos: true },
+    }),
+  ]);
+
+  if (!driver) {
+    throw new AppError('User not found', 404, null, 'USER_NOT_FOUND');
+  }
+
+  const primaryBank = bankAccounts.find((b) => b.isPrimary) || bankAccounts[0] || null;
+  const latestVehicle = vehicles[0] || null;
+  const docMap = new Map(
+    (latestVehicle?.documents || []).map((d) => [d.docType, d])
+  );
+
+  const items = [
+    {
+      doc_type: 'AADHAAR',
+      status: kyc?.aadhaarStatus || 'NOT_STARTED',
+      masked_value: kyc?.aadhaarLast4 ? `XXXX-XXXX-${kyc.aadhaarLast4}` : null,
+      rejection_reason: kyc?.aadhaarRejectionReason || null,
+      verified_at: kyc?.aadhaarVerifiedAt || null,
+    },
+    {
+      doc_type: 'PAN',
+      status: kyc?.panStatus || 'NOT_STARTED',
+      masked_value: kyc?.panMasked || null,
+      rejection_reason: kyc?.panRejectionReason || null,
+      verified_at: kyc?.panVerifiedAt || null,
+    },
+    {
+      doc_type: 'DL',
+      status: kyc?.dlStatus || 'NOT_STARTED',
+      masked_value: kyc?.dlMasked || null,
+      expiry_date: kyc?.dlValidUptoTr || kyc?.dlValidUptoNt || null,
+      rejection_reason: kyc?.dlRejectionReason || null,
+      verified_at: kyc?.dlVerifiedAt || null,
+    },
+    {
+      doc_type: 'BANK',
+      status: primaryBank?.status || 'NOT_STARTED',
+      masked_value: primaryBank ? `XXXXXX${primaryBank.accountLast4}` : null,
+      rejection_reason: primaryBank?.rejectionReason || null,
+      verified_at: primaryBank?.verifiedAt || null,
+    },
+    ...['RC', 'INSURANCE', 'PUC', 'FITNESS', 'PERMIT'].map((vType) => {
+      const d = docMap.get(vType);
+      return {
+        doc_type: vType,
+        vehicle_id: latestVehicle?.id || null,
+        vehicle_number: latestVehicle?.vehicleNumber || null,
+        status:
+          d?.status ||
+          (vType === 'RC' ? latestVehicle?.rcStatus : null) ||
+          'NOT_STARTED',
+        masked_value: d?.documentNumberMasked || null,
+        expiry_date: d?.expiryDate || null,
+        rejection_reason: d?.rejectionReason || null,
+        verified_at: d?.verifiedAt || null,
+      };
+    }),
+  ];
+
+  const verifiedCount = items.filter((i) => i.status === 'VERIFIED').length;
+  const overallPercent = Math.round((verifiedCount / items.length) * 100);
+
+  return {
+    user_id: driver.id,
+    account_status: driver.accountStatus,
+    verification_status: driver.verificationStatus,
+    rejection_reason: driver.rejectionReason || null,
+    overall_percent: overallPercent,
+    verified_count: verifiedCount,
+    total_items: items.length,
+    documents: items,
+  };
+}
+
+// #59 POST /api/verification/resubmit
+async function resubmitRejectedDocument({ reqUser, body }) {
+  const targetDriverId = reqUser.id;
+  const expiryDate = body.expiry_date ? parseBookingDateInput(body.expiry_date, 'expiry_date') : null;
+  const maskedNumber = body.document_number
+    ? maskDocumentNumber(body.doc_type.toLowerCase(), body.document_number)
+    : undefined;
+  const encryptedNumber = body.document_number ? encrypt(body.document_number) : undefined;
+
+  if (['RC', 'INSURANCE', 'PUC', 'FITNESS', 'PERMIT', 'OWNER_DECLARATION'].includes(body.doc_type)) {
+    const vehicle = body.vehicle_id
+      ? await prisma.vehicle.findFirst({ where: { id: body.vehicle_id, driverId: targetDriverId } })
+      : await prisma.vehicle.findFirst({ where: { driverId: targetDriverId, isActive: true } });
+
+    if (!vehicle) {
+      throw new AppError('Active vehicle not found for document resubmission', 404, null, 'VEHICLE_NOT_FOUND');
+    }
+
+    const updatedDoc = await prisma.vehicleDocument.upsert({
+      where: {
+        vehicleId_docType: { vehicleId: vehicle.id, docType: body.doc_type },
+      },
+      update: {
+        status: 'PENDING',
+        rejectionReason: null,
+        ...(body.file_url ? { fileUrl: body.file_url } : {}),
+        ...(maskedNumber ? { documentNumberMasked: maskedNumber } : {}),
+        ...(encryptedNumber ? { documentNumberEncrypted: encryptedNumber } : {}),
+        ...(expiryDate ? { expiryDate } : {}),
+      },
+      create: {
+        vehicleId: vehicle.id,
+        driverId: targetDriverId,
+        docType: body.doc_type,
+        fileUrl: body.file_url || '',
+        documentNumberMasked: maskedNumber || null,
+        documentNumberEncrypted: encryptedNumber || null,
+        expiryDate,
+        status: 'PENDING',
+      },
+    });
+
+    return {
+      resubmitted: true,
+      doc_type: updatedDoc.docType,
+      vehicle_id: updatedDoc.vehicleId,
+      status: updatedDoc.status,
+      document_number_masked: updatedDoc.documentNumberMasked,
+      expiry_date: updatedDoc.expiryDate,
+      allowed_correction_fields: ['document_number', 'file_url', 'expiry_date', 'correction_notes'],
+      correction_notes: body.correction_notes || null,
+    };
+  }
+
+  if (body.doc_type === 'BANK') {
+    const bank = await prisma.driverBankAccount.findFirst({
+      where: { driverId: targetDriverId },
+      orderBy: [{ isPrimary: 'desc' }, { createdAt: 'desc' }],
+    });
+    if (!bank) {
+      throw new AppError('No bank account record found to resubmit', 404, null, 'BANK_ACCOUNT_NOT_FOUND');
+    }
+    const updatedBank = await prisma.driverBankAccount.update({
+      where: { id: bank.id },
+      data: {
+        status: 'PENDING',
+        rejectionReason: null,
+        ...(body.document_number
+          ? {
+              accountLast4: body.document_number.slice(-4),
+              accountNumberEncrypted: encrypt(body.document_number),
+            }
+          : {}),
+      },
+    });
+    return {
+      resubmitted: true,
+      doc_type: 'BANK',
+      status: updatedBank.status,
+      document_number_masked: `XXXXXX${updatedBank.accountLast4}`,
+      allowed_correction_fields: ['account_number', 'ifsc', 'account_holder_name'],
+    };
+  }
+
+  // Personal KYC: AADHAAR / PAN / DL
+  const kycUpdate =
+    body.doc_type === 'PAN'
+      ? {
+          panStatus: 'PENDING',
+          panRejectionReason: null,
+          ...(maskedNumber ? { panMasked: maskedNumber } : {}),
+          ...(encryptedNumber ? { panEncrypted: encryptedNumber } : {}),
+          ...(body.file_url ? { panFrontUrl: body.file_url } : {}),
+        }
+      : body.doc_type === 'DL'
+        ? {
+            dlStatus: 'PENDING',
+            dlRejectionReason: null,
+            ...(maskedNumber ? { dlMasked: maskedNumber } : {}),
+            ...(encryptedNumber ? { dlEncrypted: encryptedNumber } : {}),
+            ...(body.file_url ? { dlFrontUrl: body.file_url } : {}),
+            ...(expiryDate ? { dlValidUptoTr: expiryDate } : {}),
+          }
+        : {
+            aadhaarStatus: 'PENDING',
+            aadhaarRejectionReason: null,
+          };
+
+  await prisma.driverKycDetails.upsert({
+    where: { driverId: targetDriverId },
+    update: kycUpdate,
+    create: { driverId: targetDriverId, ...kycUpdate },
+  });
+
+  await writeVerificationAuditLog({
+    driverId: targetDriverId,
+    docType: `${body.doc_type}_RESUBMIT`,
+    providerName: 'SELF_RESUBMIT',
+    endpoint: '/api/verification/resubmit',
+    maskedRequest: { doc_type: body.doc_type, has_file_url: Boolean(body.file_url) },
+    rawResponse: { status: 'PENDING', correction_notes: body.correction_notes || null },
+    latencyMs: 0,
+    result: 'PENDING',
+  });
+
+  return {
+    resubmitted: true,
+    doc_type: body.doc_type,
+    status: 'PENDING',
+    document_number_masked: maskedNumber || null,
+    expiry_date: expiryDate,
+    allowed_correction_fields: ['document_number', 'file_url', 'expiry_date', 'correction_notes'],
+    correction_notes: body.correction_notes || null,
+  };
+}
+
+// #60 #61 #62 Insurance / Fitness / Permit Compliance Verification
+async function verifyVehicleComplianceDoc({ reqUser, docType, body }) {
+  const start = Date.now();
+  const cleanReg = String(body.vehicle_number).trim().toUpperCase().replace(/[\s-]+/g, '');
+  const certNumber = body.certificate_number || body.policy_number || body.permit_number || null;
+  const vehicle = await resolveOptionalVehicle(body.vehicle_id, cleanReg);
+  const mode = env.kyc.vehicleRcProvider;
+
+  if (mode === 'SANDBOX') {
+    throw new AppError(
+      `Direct ${docType} verification endpoint is not configured on Sandbox.co.in; upload via /api/driver/vehicles/:vehicleId/documents or enable a Vahan compliance provider.`,
+      502,
+      { doc_type: docType, provider: 'SANDBOX' },
+      'SANDBOX_ENDPOINT_UNAVAILABLE'
+    );
+  }
+
+  const requestedExpiry = body.expiry_date ? parseBookingDateInput(body.expiry_date, 'expiry_date') : null;
+  const defaultFuture = new Date();
+  defaultFuture.setMonth(defaultFuture.getMonth() + 12);
+  const expiryDate = requestedExpiry || (cleanReg.endsWith('0000') ? new Date(Date.now() - 86400000 * 15) : defaultFuture);
+  const isExpired = expiryDate < new Date();
+  const status = isExpired ? 'EXPIRED' : 'VERIFIED';
+  const maskedCert = certNumber ? maskDocumentNumber(docType.toLowerCase(), certNumber) : maskVehicleNumber(cleanReg);
+
+  if (vehicle) {
+    await prisma.vehicleDocument.upsert({
+      where: { vehicleId_docType: { vehicleId: vehicle.id, docType } },
+      update: {
+        status,
+        documentNumberMasked: maskedCert,
+        ...(certNumber ? { documentNumberEncrypted: encrypt(certNumber) } : {}),
+        expiryDate,
+        verifiedAt: isExpired ? null : new Date(),
+        rejectionReason: isExpired ? `${docType} certificate expired` : null,
+      },
+      create: {
+        vehicleId: vehicle.id,
+        driverId: body.driver_id || vehicle.driverId,
+        docType,
+        fileUrl: `/uploads/vehicle-docs/${cleanReg}-${docType.toLowerCase()}.pdf`,
+        documentNumberMasked: maskedCert,
+        ...(certNumber ? { documentNumberEncrypted: encrypt(certNumber) } : {}),
+        expiryDate,
+        status,
+        verifiedAt: isExpired ? null : new Date(),
+        rejectionReason: isExpired ? `${docType} certificate expired` : null,
+      },
+    });
+  }
+
+  await writeVerificationAuditLog({
+    driverId: body.driver_id || vehicle?.driverId || reqUser.id,
+    vehicleId: vehicle?.id || null,
+    docType,
+    providerName: 'MOCK',
+    endpoint: `/api/verification/${docType.toLowerCase()}`,
+    maskedRequest: { vehicle_number: cleanReg },
+    rawResponse: { status, is_expired: isExpired, doc_type: docType },
+    latencyMs: Date.now() - start,
+    result: status,
+  });
+
+  return {
+    doc_type: docType,
+    vehicle_id: vehicle?.id || null,
+    vehicle_number: cleanReg,
+    reference_number_masked: maskedCert,
+    status,
+    is_valid: !isExpired,
+    is_expired: isExpired,
+    expires_at: expiryDate,
+    provider_name: 'MOCK',
+  };
+}
+
 module.exports = {
   verifyPan,
   initAadhaar,
@@ -630,5 +940,8 @@ module.exports = {
   verifyPollutionPuc,
   listVerificationHistory,
   getVerificationById,
+  getKycSummary,
+  resubmitRejectedDocument,
+  verifyVehicleComplianceDoc,
   formatVerificationRecord
 };

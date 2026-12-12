@@ -8,6 +8,7 @@ const { parseUserDate } = require('../utils/dateFormat');
 const { toPublicUrl, verifyUploadedFileMagicBytes } = require('../config/uploads');
 const settingsService = require('./settings.service');
 const { formatDriverProfile, validateDriverAge } = require('./driverAuth.service');
+const { ALL_ACCOUNT_STATUSES, getAccountPermissions } = require('../utils/accountPermissions');
 
 const REQUIRED_VEHICLE_PHOTOS = ['FRONT', 'BACK', 'LEFT', 'RIGHT', 'INTERIOR', 'NUMBER_PLATE'];
 
@@ -27,6 +28,8 @@ async function getProfile(driverId) {
 
   return formatDriverProfile(user, {
     role_label: roleLabel,
+    supported_account_statuses: ALL_ACCOUNT_STATUSES,
+    permissions: getAccountPermissions(user),
     location: user.driverLocation
       ? {
           latitude: Number(user.driverLocation.latitude),

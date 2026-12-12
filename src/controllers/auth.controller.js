@@ -22,14 +22,20 @@ const register = asyncHandler(async (req, res) => {
   const result = await authService.registerUser({
     countryCode: req.user.countryCode,
     phone: req.user.phone,
-    role: req.body.role,
-    name: req.body.name,
-    documents: req.body.documents
+    ...req.body
   });
 
   return sendSuccess(res, {
     statusCode: 201,
     message: 'Registration completed successfully',
+    data: result
+  });
+});
+
+const refresh = asyncHandler(async (req, res) => {
+  const result = await authService.refreshToken(req.user);
+  return sendSuccess(res, {
+    message: 'Token refreshed successfully',
     data: result
   });
 });
@@ -68,5 +74,6 @@ module.exports = {
   register,
   getMe,
   logout,
-  adminLogin
+  adminLogin,
+  refresh
 };
