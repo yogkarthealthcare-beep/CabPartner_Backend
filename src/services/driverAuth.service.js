@@ -107,20 +107,22 @@ async function sendDriverOtp({ country_code, mobile_no }) {
   const otpHash = await bcrypt.hash(otp, 10);
   const expiresAt = new Date(Date.now() + env.otp.expiryMinutes * 60 * 1000);
 
-  await prisma.$transaction(async (tx) => {
+  const createdOtp = await prisma.$transaction(async (tx) => {
     await tx.otp.updateMany({
       where: {
         countryCode: normalized.countryCode,
         phone: normalized.phone,
+        purpose: 'DriverLogin',
         isUsed: false
       },
       data: { isUsed: true }
     });
 
-    await tx.otp.create({
+    return tx.otp.create({
       data: {
         countryCode: normalized.countryCode,
         phone: normalized.phone,
+        purpose: 'DriverLogin',
         otpHash,
         expiresAt,
         attempts: 0,
@@ -140,12 +142,20 @@ async function sendDriverOtp({ country_code, mobile_no }) {
       }
     );
 
-    await smsService.sendOtpSms({
-      countryCode: normalized.countryCode,
-      phone: normalized.phone,
-      message: smsText,
-      otp
-    });
+    try {
+      await smsService.sendOtpSms({
+        countryCode: normalized.countryCode,
+        phone: normalized.phone,
+        message: smsText,
+        otp
+      });
+    } catch (err) {
+      await prisma.otp.update({
+        where: { id: createdOtp.id },
+        data: { isUsed: true }
+      });
+      throw err;
+    }
   }
 
   const result = {
@@ -154,7 +164,7 @@ async function sendDriverOtp({ country_code, mobile_no }) {
     expires_in_seconds: env.otp.expiryMinutes * 60
   };
 
-  if ((env.otp.mode === 'mock' && !env.isProd) || isDemoAccount) {
+  if ((env.otp.mode === 'mock' && !env.isProd && !env.otp.enableMmrSmsRelay) || isDemoAccount) {
     result.mock_otp = otp;
   }
 
@@ -168,6 +178,7 @@ async function verifyDriverOtp({ country_code, mobile_no, otp }) {
     where: {
       countryCode: normalized.countryCode,
       phone: normalized.phone,
+      purpose: 'DriverLogin',
       isUsed: false
     },
     orderBy: { createdAt: 'desc' }

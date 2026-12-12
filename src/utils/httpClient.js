@@ -66,6 +66,17 @@ function maskValue(val, key = '') {
 
 function maskSensitiveData(input, depth = 0) {
   if (depth > 6 || input === null || input === undefined) return input;
+  if (typeof input === 'string') {
+    const trimmed = input.trim();
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try {
+        return maskSensitiveData(JSON.parse(trimmed), depth + 1);
+      } catch (_err) {
+        return '[STRING_REDACTED]';
+      }
+    }
+    return input;
+  }
   if (typeof input !== 'object') return input;
   if (Array.isArray(input)) {
     return input.map((item) => maskSensitiveData(item, depth + 1));
