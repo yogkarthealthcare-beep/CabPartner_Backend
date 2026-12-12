@@ -695,5 +695,6 @@ module.exports = {
   publishBooking,
   listBookings,
   listMyPostedBookings,
-  getBookingById
+  getBookingById,
+  formatBooking
 };
