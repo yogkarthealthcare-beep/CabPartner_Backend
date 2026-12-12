@@ -172,13 +172,17 @@ class SettingsService {
     };
   }
 
-  async getAppConfig() {
+  async getIconsMap() {
     await this.ensureLoaded();
-
     const icons = {};
     for (const [key, icon] of this.iconsCache.entries()) {
       icons[key] = toPublicUrl(icon.fileUrl);
     }
+    return icons;
+  }
+
+  async getAppConfig() {
+    const icons = await this.getIconsMap();
 
     return {
       appName: this.getCachedSetting('app_name', 'Cab Partner'),
