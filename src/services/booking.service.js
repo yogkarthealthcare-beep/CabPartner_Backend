@@ -93,8 +93,20 @@ async function resolveVehicleCategoryId(explicitCategoryId, primaryVehicleType) 
 
   const categories = await prisma.vehicleCategory.findMany({ where: { isActive: true } });
   const target = primaryVehicleType.toLowerCase().replace(/[_-]+/g, ' ');
+  const aliasMap = {
+    ertiga: 'suv',
+    'innova crysta': 'suv',
+    'innova hycross': 'suv',
+    'tempo 12': 'tempo traveller',
+    '12 seater tempo': 'tempo traveller',
+    'tempo 16': 'tempo traveller',
+    '16 seater tempo': 'tempo traveller',
+    'urbania 16': 'tempo traveller',
+    '16 seater urbania': 'tempo traveller'
+  };
+  const resolvedTarget = aliasMap[target] || target;
   const matched = categories.find(
-    (c) => c.name.toLowerCase() === target || target.includes(c.name.toLowerCase())
+    (c) => c.name.toLowerCase() === resolvedTarget || resolvedTarget.includes(c.name.toLowerCase())
   );
   return matched ? matched.id : undefined;
 }

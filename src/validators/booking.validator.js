@@ -10,12 +10,14 @@ dayjs.extend(customParseFormat);
 dayjs.extend(utc);
 dayjs.extend(timezone);
 
-const TRIP_TYPES = ['ONE_WAY', 'ROUND_TRIP', 'LOCAL', 'MULTI_DAY'];
+const TRIP_TYPES = ['ONE_WAY', 'ROUND_TRIP', 'LOCAL', 'AIRPORT_TRANSFER', 'MULTI_DAY'];
 const WORKFLOW_STATUSES = ['DRAFT', 'PUBLISHED', 'SUBMITTED', 'CANCELLED', 'COMPLETED'];
 
 function normalizeTripTypeValue(val) {
   if (val === undefined || val === null || val === '') return undefined;
-  const normalized = String(val).trim().toUpperCase().replace(/[\s-]+/g, '_');
+  let normalized = String(val).trim().toUpperCase().replace(/[\s-]+/g, '_');
+  if (normalized === 'ONEWAY') normalized = 'ONE_WAY';
+  if (normalized === 'ROUNDTRIP') normalized = 'ROUND_TRIP';
   if (!TRIP_TYPES.includes(normalized)) {
     throw new AppError(`Invalid trip_type. Supported values: ${TRIP_TYPES.join(', ')}`, 400);
   }
@@ -214,7 +216,7 @@ const listBookingsQuerySchema = z.object({
   drop_state: z.string().trim().optional(),
   booking_date: z.string().trim().optional(),
   search: z.string().trim().optional(),
-  sort_by: z.enum(['createdAt', 'pickupDate', 'bookingAmount']).optional().default('createdAt'),
+  sort_by: z.enum(['createdAt', 'pickupDate', 'bookingAmount', 'pickupCommission']).optional().default('createdAt'),
   sort_order: z.enum(['asc', 'desc']).optional().default('desc')
 });
 

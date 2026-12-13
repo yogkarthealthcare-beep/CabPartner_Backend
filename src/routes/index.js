@@ -12,7 +12,9 @@ const notificationRoutes = require('./app/notification.routes');
 const masterRoutes = require('./app/master.routes');
 const paymentRoutes = require('./app/payment.routes');
 const subscriptionRoutes = require('./app/subscription.routes');
+const ratingRoutes = require('./app/rating.routes');
 const adminAuthRoutes = require('./admin/adminAuth.routes');
+const adminRoutes = require('./admin/admin.routes');
 const bookingController = require('../controllers/booking.controller');
 const validate = require('../middlewares/validate');
 const { authenticate, authorizeRoles } = require('../middlewares/auth');
@@ -60,11 +62,13 @@ router.use('/notifications', notificationRoutes);
 // Master Data (public)
 router.use('/master', masterRoutes);
 
-// Payments & Subscriptions
+// Payments, Subscriptions & Ratings
 router.use('/payments', paymentRoutes);
 router.use('/subscriptions', subscriptionRoutes);
+router.use('/ratings', ratingRoutes);
 
-// Admin auth
+// Admin auth & management
 router.use('/admin/auth', adminAuthRoutes);
+router.use('/admin', adminRoutes);
 
 module.exports = router;

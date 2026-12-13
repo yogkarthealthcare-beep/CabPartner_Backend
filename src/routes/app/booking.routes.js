@@ -3,6 +3,7 @@ const bookingController = require('../../controllers/booking.controller');
 const bookingLifecycleController = require('../../controllers/bookingLifecycle.controller');
 const commercialController = require('../../controllers/commercial.controller');
 const chatController = require('../../controllers/chat.controller');
+const marketplaceExtrasController = require('../../controllers/marketplaceExtras.controller');
 const validate = require('../../middlewares/validate');
 const { authenticate, authorizeRoles } = require('../../middlewares/auth');
 const {
@@ -29,6 +30,12 @@ const {
   sendChatMessageSchema,
   approveDriverSchema
 } = require('../../validators/chat.validator');
+const {
+  createNegotiationSchema,
+  upsertAgreementSchema,
+  rateBookingSchema,
+  paginationQuerySchema
+} = require('../../validators/marketplaceExtras.validator');
 
 const router = express.Router();
 
@@ -53,6 +60,13 @@ router.get(
   '/my-posted',
   validate({ query: myPostedBookingsQuerySchema }),
   bookingController.getMyPostedBookings
+);
+
+router.get(
+  '/saved',
+  authorizeRoles('driver', 'admin'),
+  validate({ query: paginationQuerySchema }),
+  marketplaceExtrasController.listSavedBookings
 );
 
 router.post(
@@ -190,6 +204,59 @@ router.get(
   '/:bookingId/settlement',
   validate({ params: lifecycleBookingIdParamSchema }),
   commercialController.getBookingSettlement
+);
+
+// Saved / Bookmarked bookings
+router.post(
+  '/:bookingId/save',
+  authorizeRoles('driver', 'admin'),
+  validate({ params: lifecycleBookingIdParamSchema }),
+  marketplaceExtrasController.saveBooking
+);
+
+router.delete(
+  '/:bookingId/save',
+  authorizeRoles('driver', 'admin'),
+  validate({ params: lifecycleBookingIdParamSchema }),
+  marketplaceExtrasController.unsaveBooking
+);
+
+// Negotiations & Mutual Agreements
+router.get(
+  '/:bookingId/negotiations',
+  validate({ params: lifecycleBookingIdParamSchema }),
+  marketplaceExtrasController.listNegotiations
+);
+
+router.post(
+  '/:bookingId/negotiations',
+  validate({ params: lifecycleBookingIdParamSchema, body: createNegotiationSchema }),
+  marketplaceExtrasController.createNegotiation
+);
+
+router.get(
+  '/:bookingId/agreement',
+  validate({ params: lifecycleBookingIdParamSchema }),
+  marketplaceExtrasController.getAgreement
+);
+
+router.post(
+  '/:bookingId/agreement',
+  validate({ params: lifecycleBookingIdParamSchema, body: upsertAgreementSchema }),
+  marketplaceExtrasController.upsertAgreement
+);
+
+router.post(
+  '/:bookingId/agreement/accept',
+  validate({ params: lifecycleBookingIdParamSchema, body: upsertAgreementSchema }),
+  marketplaceExtrasController.upsertAgreement
+);
+
+// Post-trip Rating
+router.post(
+  '/:bookingId/rate',
+  validate({ params: lifecycleBookingIdParamSchema, body: rateBookingSchema }),
+  marketplaceExtrasController.rateBooking
 );
 
 module.exports = router;

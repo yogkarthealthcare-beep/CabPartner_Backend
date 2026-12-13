@@ -1,4 +1,9 @@
+const fs = require('fs');
+const path = require('path');
 const asyncHandler = require('../middlewares/asyncHandler');
+const prisma = require('../config/database');
+const env = require('../config/env');
+const AppError = require('../utils/AppError');
 const { sendSuccess } = require('../utils/response');
 const kycVerificationService = require('../services/kycVerification.service');
 
@@ -200,6 +205,45 @@ const verifyPermit = asyncHandler(async (req, res) => {
   });
 });
 
+const getPrivateDocumentFile = asyncHandler(async (req, res) => {
+  const rawPath = String(req.query.path || '').trim();
+  if (!rawPath) {
+    throw new AppError('Document path query parameter is required', 400, null, 'DOCUMENT_PATH_REQUIRED');
+  }
+
+  const relativePrefix = `/${env.uploadRelativeDir}/`;
+  const normalized = rawPath.startsWith(relativePrefix)
+    ? rawPath.slice(relativePrefix.length)
+    : rawPath.replace(/^\/+/, '');
+
+  const baseDir = path.resolve(env.uploadBaseDir);
+  const fullPath = path.resolve(baseDir, normalized);
+  if (!fullPath.startsWith(baseDir + path.sep)) {
+    throw new AppError('Invalid document path', 403, null, 'FORBIDDEN');
+  }
+
+  if (req.user.role !== 'admin') {
+    const candidateUrls = [rawPath, `${relativePrefix}${normalized}`, `/${normalized}`];
+    const [vehicleDoc, userDoc] = await Promise.all([
+      prisma.vehicleDocument.findFirst({
+        where: { driverId: req.user.id, OR: [{ fileUrl: { in: candidateUrls } }, { fileBackUrl: { in: candidateUrls } }] }
+      }),
+      prisma.userDocument.findFirst({
+        where: { userId: req.user.id, OR: [{ fileUrl: { in: candidateUrls } }, { fileBackUrl: { in: candidateUrls } }] }
+      })
+    ]);
+    if (!vehicleDoc && !userDoc) {
+      throw new AppError('Not authorized to access this private document', 403, null, 'FORBIDDEN');
+    }
+  }
+
+  if (!fs.existsSync(fullPath)) {
+    throw new AppError('Document file not found', 404, null, 'DOCUMENT_NOT_FOUND');
+  }
+
+  return res.sendFile(fullPath);
+});
+
 module.exports = {
   verifyPan,
   initAadhaar,
@@ -214,4 +258,5 @@ module.exports = {
   verifyInsurance,
   verifyFitness,
   verifyPermit,
+  getPrivateDocumentFile,
 };

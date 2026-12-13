@@ -81,8 +81,9 @@ router.post(
   verificationController.resubmitDocument
 );
 
-// /summary & /history MUST come before /:id so neither is treated as a UUID param
+// /summary, /history & /documents/file MUST come before /:id so neither is treated as a UUID param
 router.get('/summary', verificationController.getKycSummary);
+router.get('/documents/file', verificationController.getPrivateDocumentFile);
 
 router.get(
   '/history',

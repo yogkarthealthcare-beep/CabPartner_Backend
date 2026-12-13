@@ -22,6 +22,8 @@ const notificationRoutes = require('./src/routes/app/notification.routes');
 const masterRoutes = require('./src/routes/app/master.routes');
 const paymentRoutes = require('./src/routes/app/payment.routes');
 const subscriptionRoutes = require('./src/routes/app/subscription.routes');
+const ratingRoutes = require('./src/routes/app/rating.routes');
+const adminRoutes = require('./src/routes/admin/admin.routes');
 const bookingController = require('./src/controllers/booking.controller');
 const validate = require('./src/middlewares/validate');
 const { authenticate, authorizeRoles } = require('./src/middlewares/auth');
@@ -143,6 +145,8 @@ app.use('/api/notifications', apiLimiter, notificationRoutes);
 app.use('/api/master', apiLimiter, masterRoutes);
 app.use('/api/payments', apiLimiter, paymentRoutes);
 app.use('/api/subscriptions', apiLimiter, subscriptionRoutes);
+app.use('/api/ratings', apiLimiter, ratingRoutes);
+app.use('/api/admin', apiLimiter, adminRoutes);
 app.use('/api/v1', apiLimiter, apiV1Routes);
 
 // 404 & Global Error Handler
