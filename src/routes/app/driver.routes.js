@@ -17,6 +17,7 @@ const {
   driverLocationSchema,
   deviceTokenSchema
 } = require('../../validators/driver.validator');
+const { changeMobileSchema } = require('../../validators/agent.validator');
 const { listDriverTripsQuerySchema } = require('../../validators/bookingLifecycle.validator');
 const {
   vehicleIdParamSchema,
@@ -112,6 +113,13 @@ router.put(
   ...driverAuth,
   validate({ body: deviceTokenSchema }),
   driverController.updateDeviceToken
+);
+
+router.post(
+  '/change-mobile',
+  ...driverAuth,
+  validate({ body: changeMobileSchema }),
+  driverController.changeMobile
 );
 
 router.delete('/account', ...driverAuth, driverController.deleteAccount);

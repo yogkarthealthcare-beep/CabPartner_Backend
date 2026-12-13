@@ -372,7 +372,13 @@ async function buildMutationData(body, existing = null) {
   if (body.luggage_count !== undefined) {
     data.luggageCount = normalizeLuggageCountValue(body.luggage_count);
   }
-  if (body.luggage_notes !== undefined) data.luggageDetails = body.luggage_notes;
+  const extraNote = body.special_requirements ?? body.notes;
+  if (body.luggage_notes !== undefined || extraNote !== undefined) {
+    const parts = [body.luggage_notes, extraNote]
+      .map((s) => (typeof s === 'string' ? s.trim() : ''))
+      .filter(Boolean);
+    data.luggageDetails = parts.join(' | ') || undefined;
+  }
   if (body.ac_required !== undefined) {
     data.acRequired = normalizeAcRequiredValue(body.ac_required);
   }

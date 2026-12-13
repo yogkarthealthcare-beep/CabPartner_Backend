@@ -34,7 +34,8 @@ const {
   createNegotiationSchema,
   upsertAgreementSchema,
   rateBookingSchema,
-  paginationQuerySchema
+  paginationQuerySchema,
+  createBookingPaymentLinkSchema
 } = require('../../validators/marketplaceExtras.validator');
 
 const router = express.Router();
@@ -257,6 +258,14 @@ router.post(
   '/:bookingId/rate',
   validate({ params: lifecycleBookingIdParamSchema, body: rateBookingSchema }),
   marketplaceExtrasController.rateBooking
+);
+
+// Booking Payment Link
+router.post(
+  '/:bookingId/payment-link',
+  authorizeRoles('travelAgent', 'admin'),
+  validate({ params: lifecycleBookingIdParamSchema, body: createBookingPaymentLinkSchema }),
+  marketplaceExtrasController.createBookingPaymentLink
 );
 
 module.exports = router;

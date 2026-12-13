@@ -120,6 +120,42 @@ const listMyRatings = asyncHandler(async (req, res) => {
   });
 });
 
+const createBookingPaymentLink = asyncHandler(async (req, res) => {
+  const data = await marketplaceExtrasService.createBookingPaymentLink({
+    reqUser: req.user,
+    bookingId: req.params.bookingId,
+    body: req.body
+  });
+  return sendSuccess(res, {
+    statusCode: 201,
+    message: 'Booking payment link created successfully',
+    data
+  });
+});
+
+const getBookingPaymentLink = asyncHandler(async (req, res) => {
+  const data = await marketplaceExtrasService.getBookingPaymentLink({
+    reqUser: req.user,
+    linkId: req.params.linkId
+  });
+  return sendSuccess(res, {
+    message: 'Booking payment link fetched successfully',
+    data
+  });
+});
+
+const payBookingPaymentLink = asyncHandler(async (req, res) => {
+  const data = await marketplaceExtrasService.payBookingPaymentLink({
+    reqUser: req.user,
+    linkId: req.params.linkId,
+    body: req.body
+  });
+  return sendSuccess(res, {
+    message: 'Booking payment link paid successfully',
+    data
+  });
+});
+
 module.exports = {
   listNegotiations,
   createNegotiation,
@@ -130,5 +166,8 @@ module.exports = {
   unsaveBooking,
   rateBooking,
   listUserRatings,
-  listMyRatings
+  listMyRatings,
+  createBookingPaymentLink,
+  getBookingPaymentLink,
+  payBookingPaymentLink
 };

@@ -148,6 +148,8 @@ const bookingBodySchema = z
     passengers: optionalInt,
     luggage_count: z.any().optional(),
     luggage_notes: optionalTextStr,
+    notes: optionalTextStr,
+    special_requirements: optionalTextStr,
     ac_required: z.any().optional(),
 
     // Stage 5

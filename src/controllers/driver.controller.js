@@ -2,6 +2,7 @@ const asyncHandler = require('../middlewares/asyncHandler');
 const authService = require('../services/auth.service');
 const driverAuthService = require('../services/driverAuth.service');
 const driverProfileService = require('../services/driverProfile.service');
+const agentProfileService = require('../services/agentProfile.service');
 const { sendSuccess } = require('../utils/response');
 
 const sendOtp = asyncHandler(async (req, res) => {
@@ -114,6 +115,17 @@ const deleteAccount = asyncHandler(async (req, res) => {
   });
 });
 
+const changeMobile = asyncHandler(async (req, res) => {
+  const result = await agentProfileService.changeMobileNumber({
+    userId: req.user.id,
+    body: req.body
+  });
+  return sendSuccess(res, {
+    message: 'Driver mobile number updated successfully',
+    data: { driver: result }
+  });
+});
+
 module.exports = {
   sendOtp,
   verifyOtp,
@@ -126,5 +138,6 @@ module.exports = {
   updateAvailability,
   updateLocation,
   updateDeviceToken,
-  deleteAccount
+  deleteAccount,
+  changeMobile
 };

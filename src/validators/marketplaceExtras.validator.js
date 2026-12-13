@@ -36,9 +36,23 @@ const paginationQuerySchema = z.object({
   cursor: z.string().uuid().optional()
 });
 
+const createBookingPaymentLinkSchema = z.object({
+  driver_id: z.string().uuid('driver_id must be a valid UUID').optional(),
+  amount: z.coerce.number().positive('amount must be > 0').max(1000000).optional(),
+  notes: z.string().trim().max(300).optional()
+});
+
+const payBookingLinkSchema = z.object({
+  payment_method: z.enum(['WALLET', 'GATEWAY', 'UPI', 'CARD']).optional().default('GATEWAY'),
+  gateway_payment_id: z.string().trim().max(150).optional(),
+  notes: z.string().trim().max(300).optional()
+});
+
 module.exports = {
   createNegotiationSchema,
   upsertAgreementSchema,
   rateBookingSchema,
-  paginationQuerySchema
+  paginationQuerySchema,
+  createBookingPaymentLinkSchema,
+  payBookingLinkSchema
 };

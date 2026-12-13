@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const prisma = require('../config/database');
 const AppError = require('../utils/AppError');
 const { paginatePrismaQuery } = require('../utils/pagination');
@@ -424,6 +425,221 @@ async function listUserRatings({ userId, query }) {
   };
 }
 
+async function createBookingPaymentLink({ reqUser, bookingId, body }) {
+  const booking = await resolveBooking(bookingId);
+  if (reqUser.role !== 'admin' && booking.creatorId !== reqUser.id) {
+    throw new AppError('Only the booking creator or admin can generate a payment link', 403, null, 'FORBIDDEN');
+  }
+  const driverId = body.driver_id || booking.assignedDriverId;
+  if (!driverId) {
+    throw new AppError('driver_id is required when no driver is assigned yet', 400, null, 'DRIVER_ID_REQUIRED');
+  }
+
+  const amount = Number(body.amount ?? booking.pickupCommission ?? booking.bookingAmount ?? 0);
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new AppError('Payment link amount must be greater than 0', 400, null, 'INVALID_AMOUNT');
+  }
+
+  const linkId = `LNK-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+  const payment = await prisma.payment.create({
+    data: {
+      bookingId: booking.id,
+      userId: driverId,
+      purpose: 'BOOKING_PAYMENT',
+      provider: 'RAZORPAY',
+      currency: 'INR',
+      amount,
+      paymentLink: linkId,
+      gatewayOrderId: `order_lnk_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+      metadata: {
+        created_by: reqUser.id,
+        target_driver_id: driverId,
+        booking_code: booking.bookingCode,
+        ...(body.notes ? { notes: body.notes } : {})
+      },
+      status: 'pending'
+    }
+  });
+
+  await notificationService.createAndDispatchNotification({
+    userId: driverId,
+    type: 'PAYMENT_LINK_RECEIVED',
+    title: `Payment Link (${booking.bookingCode || booking.id})`,
+    body: `Pay INR ${amount.toFixed(0)} to confirm ${booking.pickupCity || ''} -> ${booking.dropCity || ''}.`,
+    referenceId: booking.id,
+    data: { booking_id: booking.id, link_id: linkId, payment_id: payment.id }
+  });
+
+  return {
+    link_id: linkId,
+    payment_id: payment.id,
+    booking_id: booking.id,
+    booking_code: booking.bookingCode,
+    target_driver_id: driverId,
+    amount: Number(payment.amount),
+    status: payment.status,
+    created_at: payment.createdAt
+  };
+}
+
+async function getBookingPaymentLink({ reqUser, linkId }) {
+  const payment = await prisma.payment.findFirst({
+    where: { OR: [{ paymentLink: linkId }, { id: linkId }] },
+    include: {
+      booking: {
+        select: {
+          id: true,
+          bookingCode: true,
+          pickupCity: true,
+          dropCity: true,
+          bookingAmount: true,
+          pickupCommission: true,
+          status: true,
+          creatorId: true,
+          assignedDriverId: true
+        }
+      }
+    }
+  });
+  if (!payment) {
+    throw new AppError('Payment link not found', 404, null, 'PAYMENT_LINK_NOT_FOUND');
+  }
+  if (
+    reqUser.role !== 'admin' &&
+    payment.userId !== reqUser.id &&
+    payment.booking?.creatorId !== reqUser.id
+  ) {
+    throw new AppError('Not authorized to access this payment link', 403, null, 'FORBIDDEN');
+  }
+
+  return {
+    link_id: payment.paymentLink || payment.id,
+    payment_id: payment.id,
+    booking_id: payment.bookingId,
+    booking_code: payment.booking?.bookingCode || null,
+    route: payment.booking ? `${payment.booking.pickupCity || ''} -> ${payment.booking.dropCity || ''}` : null,
+    total_booking_amount: payment.booking?.bookingAmount ? Number(payment.booking.bookingAmount) : null,
+    payable_amount: Number(payment.amount),
+    status: payment.status,
+    paid_at: payment.paidAt || null,
+    created_at: payment.createdAt
+  };
+}
+
+async function payBookingPaymentLink({ reqUser, linkId, body }) {
+  const payment = await prisma.payment.findFirst({
+    where: { OR: [{ paymentLink: linkId }, { id: linkId }] },
+    include: { booking: true }
+  });
+  if (!payment) {
+    throw new AppError('Payment link not found', 404, null, 'PAYMENT_LINK_NOT_FOUND');
+  }
+  if (reqUser.role !== 'admin' && payment.userId && payment.userId !== reqUser.id) {
+    throw new AppError('Not authorized to pay this booking link', 403, null, 'FORBIDDEN');
+  }
+  if (payment.status === 'paid') {
+    return {
+      link_id: payment.paymentLink || payment.id,
+      payment_id: payment.id,
+      booking_id: payment.bookingId,
+      status: 'paid',
+      paid_at: payment.paidAt
+    };
+  }
+
+  const amount = Number(payment.amount);
+  const now = new Date();
+  const gatewayPaymentId = body.gateway_payment_id || `pay_lnk_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+
+  const result = await prisma.$transaction(async (tx) => {
+    if (body.payment_method === 'WALLET') {
+      let wallet = await tx.wallet.findUnique({ where: { userId: reqUser.id } });
+      if (!wallet) {
+        wallet = await tx.wallet.create({
+          data: { userId: reqUser.id, balance: 0, currency: 'INR', status: 'ACTIVE' }
+        });
+      }
+      const wRows = await tx.$queryRawUnsafe(
+        `SELECT id, balance FROM wallets WHERE id = $1 FOR UPDATE`,
+        wallet.id
+      );
+      const balanceBefore = Number(wRows[0].balance || 0);
+      if (balanceBefore < amount) {
+        throw new AppError(`Insufficient wallet balance (INR ${balanceBefore.toFixed(2)})`, 400, null, 'INSUFFICIENT_BALANCE');
+      }
+      const balanceAfter = Number((balanceBefore - amount).toFixed(2));
+      await tx.wallet.update({ where: { id: wallet.id }, data: { balance: balanceAfter } });
+      await tx.walletTransaction.create({
+        data: {
+          transactionId: `TXN-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+          walletId: wallet.id,
+          userId: reqUser.id,
+          bookingId: payment.bookingId,
+          type: 'DEBIT',
+          category: 'BOOKING_PAYMENT',
+          amount,
+          balanceBefore,
+          balanceAfter,
+          counterpartyName: payment.booking?.bookingCode || 'Booking Payment',
+          paymentMethod: 'WALLET',
+          idempotencyKey: `lnk_pay_${payment.id}`,
+          status: 'SUCCESS',
+          description: `Paid booking link ${payment.paymentLink || payment.id}`
+        }
+      });
+    }
+
+    const updatedPayment = await tx.payment.update({
+      where: { id: payment.id },
+      data: {
+        status: 'paid',
+        gatewayPaymentId,
+        signatureVerified: true,
+        paidAt: now
+      }
+    });
+
+    if (payment.bookingId && payment.booking) {
+      const nextStatus = ['DRAFT', 'PUBLISHED', 'open', 'chatStarted', 'negotiating', 'mutuallyAgreed', 'DRIVER_APPROVED'].includes(payment.booking.status)
+        ? 'CONFIRMED'
+        : payment.booking.status;
+      await tx.booking.update({
+        where: { id: payment.bookingId },
+        data: {
+          paymentStatus: 'PAID',
+          paymentMode: body.payment_method,
+          assignedDriverId: payment.booking.assignedDriverId || payment.userId || reqUser.id,
+          driverApprovalStatus: 'APPROVED',
+          chatEnabled: true,
+          status: nextStatus
+        }
+      });
+    }
+
+    if (payment.booking?.creatorId) {
+      await notificationService.createAndDispatchNotification({
+        userId: payment.booking.creatorId,
+        type: 'BOOKING_CONFIRMED',
+        title: `Booking Payment Received (${payment.booking.bookingCode || payment.bookingId})`,
+        body: `INR ${amount.toFixed(0)} received via ${body.payment_method}. Booking is confirmed.`,
+        referenceId: payment.bookingId,
+        data: { booking_id: payment.bookingId, payment_id: payment.id },
+        tx
+      });
+    }
+
+    return updatedPayment;
+  });
+
+  return {
+    link_id: result.paymentLink || result.id,
+    payment_id: result.id,
+    booking_id: result.bookingId,
+    status: result.status,
+    paid_at: result.paidAt
+  };
+}
+
 module.exports = {
   listNegotiations,
   createNegotiation,
@@ -433,5 +649,8 @@ module.exports = {
   saveBooking,
   unsaveBooking,
   rateBooking,
-  listUserRatings
+  listUserRatings,
+  createBookingPaymentLink,
+  getBookingPaymentLink,
+  payBookingPaymentLink
 };
