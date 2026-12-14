@@ -394,3 +394,22 @@ test('Driver profile keeps completed_trips separate from rating_count and masks 
     prisma.vehicle.findFirst = origVehFirst;
   }
 });
+
+test('parseUserDate accepts both DD-MM-YYYY and ISO YYYY-MM-DD date formats', () => {
+  const { parseUserDate } = require('../src/utils/dateFormat');
+
+  const d1 = parseUserDate('1999-05-10', 'date');
+  const d2 = parseUserDate('10-05-1999', 'date');
+  const d3 = parseUserDate('10/05/1999', 'date');
+  const d4 = parseUserDate('1999-05-10T00:00:00.000Z', 'date');
+
+  assert.equal(d1.getTime(), d2.getTime());
+  assert.equal(d2.getTime(), d3.getTime());
+  assert.ok(!Number.isNaN(d4.getTime()));
+
+  const dt1 = parseUserDate('2026-12-15 14:30', 'datetime');
+  const dt2 = parseUserDate('15-12-2026 14:30', 'datetime');
+  assert.equal(dt1.getTime(), dt2.getTime());
+
+  assert.throws(() => parseUserDate('not-a-date', 'date'), (err) => err.statusCode === 400);
+});

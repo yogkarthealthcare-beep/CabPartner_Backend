@@ -38,8 +38,9 @@ function getConfiguredTimezone() {
 }
 
 /**
- * Parse a user-supplied date/time string strictly against the configured format
- * and interpret it in the configured timezone, returning a JS Date (stored in PG as timestamp).
+ * Parse a user-supplied date/time string against the configured format as well
+ * as standard ISO/common formats (so mobile/web clients sending YYYY-MM-DD or
+ * DD-MM-YYYY both succeed) and interpret it in the configured timezone.
  */
 function parseUserDate(str, type = 'datetime') {
   if (typeof str !== 'string' || !str.trim()) {
@@ -51,8 +52,44 @@ function parseUserDate(str, type = 'datetime') {
   const format = getFormatForType(type);
   const tz = getConfiguredTimezone();
 
-  const strictParsed = dayjs(trimmed, format, true);
-  if (!strictParsed.isValid()) {
+  const candidateFormats = Array.from(
+    new Set(
+      type === 'time'
+        ? [format, 'HH:mm', 'HH:mm:ss', 'hh:mm A', 'h:mm A']
+        : type === 'date'
+          ? [format, 'DD-MM-YYYY', 'YYYY-MM-DD', 'DD/MM/YYYY', 'YYYY/MM/DD']
+          : [
+              format,
+              'DD-MM-YYYY HH:mm',
+              'DD-MM-YYYY HH:mm:ss',
+              'YYYY-MM-DD HH:mm',
+              'YYYY-MM-DD HH:mm:ss',
+              'YYYY-MM-DDTHH:mm:ss',
+              'YYYY-MM-DDTHH:mm',
+              'YYYY-MM-DD',
+              'DD-MM-YYYY'
+            ]
+    )
+  );
+
+  let strictParsed = null;
+  for (const fmt of candidateFormats) {
+    const candidate = dayjs(trimmed, fmt, true);
+    if (candidate.isValid()) {
+      strictParsed = candidate;
+      break;
+    }
+  }
+
+  if (!strictParsed && type !== 'time' && /^\d{4}-\d{2}-\d{2}T/.test(trimmed)) {
+    const isoDate = new Date(trimmed);
+    if (!Number.isNaN(isoDate.getTime())) {
+      if (type === 'datetime') return isoDate;
+      strictParsed = dayjs(isoDate).tz(tz);
+    }
+  }
+
+  if (!strictParsed || !strictParsed.isValid()) {
     throw new AppError(`Invalid ${type} format. Expected format: ${format}`, 400);
   }
 
