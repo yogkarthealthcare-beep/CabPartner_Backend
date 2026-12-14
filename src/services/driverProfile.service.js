@@ -9,27 +9,95 @@ const { toPublicUrl, verifyUploadedFileMagicBytes } = require('../config/uploads
 const settingsService = require('./settings.service');
 const { formatDriverProfile, validateDriverAge } = require('./driverAuth.service');
 const { ALL_ACCOUNT_STATUSES, getAccountPermissions } = require('../utils/accountPermissions');
+const { getDriverSubscriptionSummary } = require('../utils/driverAccess');
 
 const REQUIRED_VEHICLE_PHOTOS = ['FRONT', 'BACK', 'LEFT', 'RIGHT', 'INTERIOR', 'NUMBER_PLATE'];
 
 async function getProfile(driverId) {
-  const user = await prisma.user.findUnique({
-    where: { id: driverId },
-    include: {
-      driverLocation: true
-    }
-  });
+  const [user, subSummary, vehicles, bankAccounts, completedTrips, onboarding] = await Promise.all([
+    prisma.user.findUnique({
+      where: { id: driverId },
+      include: {
+        driverLocation: true,
+        driverKycDetails: true
+      }
+    }),
+    getDriverSubscriptionSummary(driverId),
+    prisma.vehicle.findMany({
+      where: { driverId, isActive: true },
+      include: { category: true, documents: true, photos: true },
+      orderBy: [{ createdAt: 'desc' }]
+    }),
+    prisma.driverBankAccount.findMany({
+      where: { driverId },
+      orderBy: [{ isPrimary: 'desc' }, { updatedAt: 'desc' }]
+    }),
+    prisma.booking.count({
+      where: { assignedDriverId: driverId, status: { in: ['COMPLETED', 'completed'] } }
+    }),
+    getOnboardingStatus(driverId)
+  ]);
 
   if (!user || user.isDeleted) {
     throw new AppError('Driver profile not found', 404, null, 'DRIVER_NOT_FOUND');
   }
 
   const roleLabel = await settingsService.getRoleLabel('driver');
+  const permissions = getAccountPermissions(user);
+  const kyc = user.driverKycDetails;
+  const kycStatus =
+    kyc?.aadhaarStatus === 'VERIFIED' && kyc?.panStatus === 'VERIFIED' && kyc?.dlStatus === 'VERIFIED'
+      ? 'VERIFIED'
+      : [kyc?.aadhaarStatus, kyc?.panStatus, kyc?.dlStatus].includes('REJECTED')
+        ? 'REJECTED'
+        : [kyc?.aadhaarStatus, kyc?.panStatus, kyc?.dlStatus].some((s) => s && s !== 'NOT_STARTED')
+          ? 'PENDING'
+          : 'NOT_STARTED';
+
+  const subscriptionStatus = subSummary.has_active_subscription ? 'ACTIVE' : 'INACTIVE';
 
   return formatDriverProfile(user, {
+    user_id: user.id,
+    mobile_number: user.phone,
     role_label: roleLabel,
+    kyc_status: kycStatus,
+    subscription_status: subscriptionStatus,
+    has_active_subscription: subSummary.has_active_subscription,
+    active_subscription: subSummary.subscription,
+    online_status: Boolean(user.isOnline),
+    completed_trips: completedTrips,
+    vehicle_count: vehicles.length,
+    vehicles: vehicles.map((v) => ({
+      id: v.id,
+      vehicle_number: v.vehicleNumber,
+      vehicle_category: v.category?.name || null,
+      brand: v.make || null,
+      model: v.model || null,
+      rc_status: v.rcStatus,
+      is_verified: Boolean(v.isVerified),
+      is_available: Boolean(v.isAvailable),
+      rejection_reason: v.rejectionReason || null
+    })),
+    bank_accounts: bankAccounts.map((b) => ({
+      id: b.id,
+      account_holder_name: b.accountHolderName,
+      account_masked: `XXXX${b.accountLast4}`,
+      account_last4: b.accountLast4,
+      ifsc: b.ifsc,
+      bank_name: b.bankName || null,
+      upi_id: b.upiId || null,
+      is_primary: Boolean(b.isPrimary),
+      status: b.status
+    })),
+    onboarding_progress: {
+      overall_percent: onboarding.overall_percent,
+      completed_steps: onboarding.completed_steps,
+      total_steps: onboarding.total_steps,
+      next_required_action: onboarding.next_required_action
+    },
+    allowed_actions: onboarding.allowed_actions,
     supported_account_statuses: ALL_ACCOUNT_STATUSES,
-    permissions: getAccountPermissions(user),
+    permissions,
     location: user.driverLocation
       ? {
           latitude: Number(user.driverLocation.latitude),
@@ -148,7 +216,7 @@ async function checkDriverHasExpiredDocs(driverId) {
 }
 
 async function getOnboardingStatus(driverId) {
-  const [user, kyc, bankAccount, vehicles, defaultRequiredDocs] = await Promise.all([
+  const [user, kyc, bankAccount, vehicles, defaultRequiredDocs, subSummary] = await Promise.all([
     prisma.user.findUnique({ where: { id: driverId } }),
     prisma.driverKycDetails.findUnique({ where: { driverId } }),
     prisma.driverBankAccount.findFirst({
@@ -156,7 +224,7 @@ async function getOnboardingStatus(driverId) {
       orderBy: { updatedAt: 'desc' }
     }),
     prisma.vehicle.findMany({
-      where: { driverId },
+      where: { driverId, isActive: true },
       orderBy: [{ isActive: 'desc' }, { updatedAt: 'desc' }],
       include: {
         category: true,
@@ -164,7 +232,8 @@ async function getOnboardingStatus(driverId) {
         photos: true
       }
     }),
-    settingsService.getSetting('vehicle_required_docs', ['RC', 'PUC', 'INSURANCE', 'PERMIT', 'FITNESS'])
+    settingsService.getSetting('vehicle_required_docs', ['RC', 'PUC', 'INSURANCE', 'PERMIT', 'FITNESS']),
+    getDriverSubscriptionSummary(driverId)
   ]);
 
   if (!user || user.isDeleted) {
@@ -266,7 +335,8 @@ async function getOnboardingStatus(driverId) {
   };
 
   const stepEntries = Object.entries(checklist);
-  const completedCount = stepEntries.filter(([, v]) => v.completed).length;
+  const completedStepKeys = stepEntries.filter(([, v]) => v.completed).map(([k]) => k);
+  const completedCount = completedStepKeys.length;
   const overallPercent = Math.round((completedCount / stepEntries.length) * 100);
   const missingSteps = stepEntries.filter(([, v]) => !v.completed).map(([k]) => k);
 
@@ -276,11 +346,62 @@ async function getOnboardingStatus(driverId) {
     !user.isDeleted &&
     expiredReasons.length === 0;
 
+  const rejectionReasons = [
+    ...(user.rejectionReason ? [user.rejectionReason] : []),
+    ...(primaryVehicle?.rejectionReason ? [primaryVehicle.rejectionReason] : []),
+    ...(primaryVehicle?.documents || [])
+      .filter((d) => d.status === 'REJECTED' && d.rejectionReason)
+      .map((d) => `${d.docType}: ${d.rejectionReason}`)
+  ];
+  const correctionReasons = user.verificationStatus === 'correctionRequired' && user.rejectionReason
+    ? [user.rejectionReason]
+    : [];
+
+  let nextRequiredAction = 'READY';
+  if (!profileCompleted) nextRequiredAction = 'COMPLETE_PROFILE';
+  else if (aadhaarStatus !== 'VERIFIED') nextRequiredAction = 'VERIFY_AADHAAR';
+  else if (panStatus !== 'VERIFIED') nextRequiredAction = 'VERIFY_PAN';
+  else if (dlStatus !== 'VERIFIED') nextRequiredAction = 'VERIFY_DL';
+  else if (!primaryVehicle) nextRequiredAction = 'ADD_VEHICLE';
+  else if (rcStatus !== 'VERIFIED') nextRequiredAction = 'VERIFY_VEHICLE_RC';
+  else if (!photosCompleted) nextRequiredAction = 'UPLOAD_VEHICLE_PHOTOS';
+  else if (!allVehicleDocsVerified) nextRequiredAction = 'UPLOAD_VEHICLE_DOCUMENTS';
+  else if (bankStatus !== 'VERIFIED') nextRequiredAction = 'ADD_BANK_ACCOUNT';
+  else if (user.accountStatus !== 'APPROVED') nextRequiredAction = 'WAIT_ADMIN_APPROVAL';
+  else if (!subSummary.has_active_subscription) nextRequiredAction = 'ACTIVATE_SUBSCRIPTION';
+
+  const permissions = getAccountPermissions(user);
+  const allowedActions = [];
+  if (permissions.can_submit_kyc) allowedActions.push('SUBMIT_KYC', 'MANAGE_VEHICLES', 'MANAGE_BANK_ACCOUNT');
+  if (permissions.can_view_marketplace) allowedActions.push('VIEW_MARKETPLACE_PREVIEW');
+  if (permissions.can_go_online) allowedActions.push('GO_ONLINE');
+  if (user.accountStatus === 'APPROVED' && subSummary.has_active_subscription) {
+    allowedActions.push('VIEW_PRIVATE_BOOKINGS', 'ACCEPT_BOOKINGS', 'NEGOTIATE', 'CHAT');
+  } else if (user.accountStatus === 'APPROVED') {
+    allowedActions.push('PURCHASE_SUBSCRIPTION');
+  }
+
   return {
     account_status: user.accountStatus,
+    admin_approval_status: user.accountStatus,
     verification_status: user.verificationStatus,
+    subscription_status: subSummary.has_active_subscription ? 'ACTIVE' : 'INACTIVE',
+    has_active_subscription: subSummary.has_active_subscription,
+    vehicle_status: !primaryVehicle
+      ? 'NOT_STARTED'
+      : primaryVehicle.isVerified
+        ? 'VERIFIED'
+        : primaryVehicle.rejectionReason
+          ? 'REJECTED'
+          : primaryVehicle.rcStatus,
+    payout_details_status: bankStatus,
+    required_documents: ['AADHAAR', 'PAN', 'DL', ...categoryReqDocs],
     is_available: Boolean(user.isAvailable),
     can_go_online: canGoOnline,
+    next_required_action: nextRequiredAction,
+    rejection_reasons: rejectionReasons,
+    correction_reasons: correctionReasons,
+    allowed_actions: allowedActions,
     blocking_reasons: [
       ...(user.accountStatus !== 'APPROVED'
         ? [`Account status is ${user.accountStatus} (requires APPROVED)`]
@@ -289,6 +410,8 @@ async function getOnboardingStatus(driverId) {
     ],
     overall_percent: overallPercent,
     completed_steps: completedCount,
+    completed_step_keys: completedStepKeys,
+    pending_steps: missingSteps,
     total_steps: stepEntries.length,
     missing_steps: missingSteps,
     checklist
@@ -455,6 +578,25 @@ async function deleteDriverAccount({ driverId, authToken, authPayload }) {
   };
 }
 
+async function removeDeviceToken(driverId, fcmToken = null) {
+  await prisma.$transaction(async (tx) => {
+    await tx.deviceToken.updateMany({
+      where: {
+        userId: driverId,
+        ...(fcmToken ? { fcmToken } : {})
+      },
+      data: { isActive: false }
+    });
+    if (!fcmToken) {
+      await tx.user.update({
+        where: { id: driverId },
+        data: { fcmToken: null }
+      });
+    }
+  });
+  return { driver_id: driverId, removed: true };
+}
+
 module.exports = {
   getProfile,
   updateProfile,
@@ -463,6 +605,7 @@ module.exports = {
   updateAvailability,
   updateLocation,
   updateDeviceToken,
+  removeDeviceToken,
   deleteDriverAccount,
   checkDriverHasExpiredDocs
 };

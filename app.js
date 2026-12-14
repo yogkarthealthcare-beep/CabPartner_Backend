@@ -23,11 +23,14 @@ const masterRoutes = require('./src/routes/app/master.routes');
 const paymentRoutes = require('./src/routes/app/payment.routes');
 const subscriptionRoutes = require('./src/routes/app/subscription.routes');
 const ratingRoutes = require('./src/routes/app/rating.routes');
+const disputeRoutes = require('./src/routes/app/dispute.routes');
 const adminRoutes = require('./src/routes/admin/admin.routes');
 const bookingController = require('./src/controllers/booking.controller');
+const marketplaceExtrasController = require('./src/controllers/marketplaceExtras.controller');
 const validate = require('./src/middlewares/validate');
 const { authenticate, authorizeRoles } = require('./src/middlewares/auth');
 const { myPostedBookingsQuerySchema } = require('./src/validators/booking.validator');
+const { respondNegotiationSchema, upsertAgreementSchema } = require('./src/validators/marketplaceExtras.validator');
 
 // Ensure upload directories exist on app initialization
 ensureUploadDirs();
@@ -49,7 +52,14 @@ app.use(
   })
 );
 
-app.use(express.json({ limit: '5mb' }));
+app.use(
+  express.json({
+    limit: '5mb',
+    verify: (req, _res, buf) => {
+      req.rawBody = buf ? buf.toString('utf8') : '';
+    }
+  })
+);
 app.use(express.urlencoded({ extended: true, limit: '5mb' }));
 
 // Request ID tracing header for every request
@@ -146,6 +156,23 @@ app.use('/api/master', apiLimiter, masterRoutes);
 app.use('/api/payments', apiLimiter, paymentRoutes);
 app.use('/api/subscriptions', apiLimiter, subscriptionRoutes);
 app.use('/api/ratings', apiLimiter, ratingRoutes);
+app.use('/api/disputes', apiLimiter, disputeRoutes);
+app.post(
+  '/api/negotiations/:negotiationId/respond',
+  apiLimiter,
+  authenticate(),
+  authorizeRoles('travelAgent', 'driver', 'admin'),
+  validate({ body: respondNegotiationSchema }),
+  marketplaceExtrasController.respondNegotiation
+);
+app.post(
+  '/api/agreements/:agreementId/accept',
+  apiLimiter,
+  authenticate(),
+  authorizeRoles('travelAgent', 'driver', 'admin'),
+  validate({ body: upsertAgreementSchema }),
+  marketplaceExtrasController.upsertAgreement
+);
 app.use('/api/admin', apiLimiter, adminRoutes);
 app.use('/api/v1', apiLimiter, apiV1Routes);
 

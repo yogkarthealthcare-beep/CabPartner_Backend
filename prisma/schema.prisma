@@ -130,11 +130,19 @@ enum BookingStatus {
   DRAFT
   PUBLISHED
   DRIVER_APPROVED
+  AGREEMENT_PENDING
+  AGREED
+  LINK_SENT
+  PAYMENT_PENDING
   CONFIRMED
   ARRIVED
   STARTED
+  TRIP_STARTED
   CANCELLED
   COMPLETED
+  EXPIRED
+  PAYMENT_FAILED
+  DISPUTED
   open
   chatStarted
   negotiating
@@ -182,6 +190,8 @@ enum WalletTransactionCategory {
   BOOKING_REFUND
   COMMISSION_DEBIT
   COMMISSION_CREDIT
+  PLATFORM_FEE
+  DRIVER_PAYOUT
   ADJUSTMENT
 }
 
@@ -584,6 +594,12 @@ model Negotiation {
   id                String   @id @default(uuid())
   bookingId         String
   driverId          String
+  offeredById       String?
+  offeredByRole     String   @default("driver")
+  offerType         String   @default("OFFER")
+  status            String   @default("PENDING")
+  vehicleId         String?
+  proposedTerms     Json?
   revisedAmount     Decimal  @db.Decimal(12, 2)
   revisedCommission Decimal  @db.Decimal(12, 2)
   notes             String?
@@ -599,16 +615,23 @@ model Negotiation {
 }
 
 model Agreement {
-  id              String   @id @default(uuid())
-  bookingId       String
-  driverId        String
-  amount          Decimal  @db.Decimal(12, 2)
-  commission      Decimal  @db.Decimal(12, 2)
-  creatorAccepted Boolean  @default(false)
-  driverAccepted  Boolean  @default(false)
-  mutuallyAgreed  Boolean  @default(false)
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
+  id                     String    @id @default(uuid())
+  bookingId              String
+  driverId               String
+  vehicleId              String?
+  amount                 Decimal   @db.Decimal(12, 2)
+  commission             Decimal   @db.Decimal(12, 2)
+  agreementVersion       Int       @default(1)
+  tripTerms              Json?
+  paymentTerms           Json?
+  cancellationConditions String?
+  creatorAccepted        Boolean   @default(false)
+  creatorAcceptedAt      DateTime?
+  driverAccepted         Boolean   @default(false)
+  driverAcceptedAt       DateTime?
+  mutuallyAgreed         Boolean   @default(false)
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
 
   booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
   driver  User    @relation(fields: [driverId], references: [id])
@@ -619,12 +642,16 @@ model Agreement {
 }
 
 model Chat {
-  id        String   @id @default(uuid())
-  bookingId String
-  agentId   String
-  driverId  String
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id           String    @id @default(uuid())
+  bookingId    String
+  agentId      String
+  driverId     String
+  status       String    @default("OPEN")
+  blockedById  String?
+  reportedById String?
+  reportReason String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
 
   booking  Booking   @relation(fields: [bookingId], references: [id], onDelete: Cascade)
   agent    User      @relation("ChatAgent", fields: [agentId], references: [id])
@@ -662,7 +689,13 @@ model Payment {
   provider          String        @default("RAZORPAY")
   currency          String        @default("INR")
   amount            Decimal       @db.Decimal(12, 2)
-  paymentLink       String?
+  paymentLink       String?       @unique
+  linkTokenHash     String?
+  linkStatus        String        @default("ACTIVE")
+  singleUse         Boolean       @default(true)
+  expiresAt         DateTime?
+  usedAt            DateTime?
+  expiredAt         DateTime?
   gatewayOrderId    String?       @unique
   gatewayPaymentId  String?       @unique
   idempotencyKey    String?       @unique
@@ -869,6 +902,7 @@ model BookingChatMessage {
   isQuickMessage   Boolean        @default(false)
   quickMessageKey  String?
   suggestedReplies Json?
+  deliveryStatus   String         @default("SENT")
   readAt           DateTime?
   createdAt        DateTime       @default(now())
   updatedAt        DateTime       @updatedAt
@@ -1211,7 +1245,11 @@ model DriverEarning {
   netEarning         Decimal          @db.Decimal(12, 2)
   paymentMode        String           @default("ONLINE")
   cashCollected      Decimal          @default(0) @db.Decimal(12, 2)
-  settlementStatus   SettlementStatus @default(SETTLED)
+  settlementStatus   SettlementStatus @default(PENDING)
+  commissionSettledAt DateTime?
+  settlementRef      String?
+  settlementNote     String?
+  settledByAdminId   String?
   createdAt          DateTime         @default(now())
   updatedAt          DateTime         @updatedAt
 
@@ -1297,4 +1335,27 @@ model FinancialAuditLog {
   @@index([payoutId])
   @@index([createdAt])
   @@map("financial_audit_logs")
+}
+
+model Dispute {
+  id            String    @id @default(uuid())
+  bookingId     String
+  raisedById    String
+  raisedByRole  String
+  againstUserId String?
+  reason        String
+  description   String?
+  evidenceUrls  Json?
+  status        String    @default("OPEN")
+  resolution    String?
+  refundAmount  Decimal?  @db.Decimal(12, 2)
+  resolvedById  String?
+  resolvedAt    DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([bookingId])
+  @@index([raisedById])
+  @@index([status])
+  @@map("disputes")
 }

@@ -5,6 +5,8 @@ const prisma = require('../config/database');
 const env = require('../config/env');
 const AppError = require('../utils/AppError');
 const { sendSuccess } = require('../utils/response');
+const { createSafeUploader, verifyUploadedFileMagicBytes, toPublicUrl } = require('../config/uploads');
+const { encrypt, maskAadhaar, maskDocumentNumber } = require('../utils/crypto');
 const kycVerificationService = require('../services/kycVerification.service');
 
 const verifyPan = asyncHandler(async (req, res) => {
@@ -244,6 +246,177 @@ const getPrivateDocumentFile = asyncHandler(async (req, res) => {
   return res.sendFile(fullPath);
 });
 
+const listDocuments = asyncHandler(async (req, res) => {
+  const [userDocs, vehicleDocs] = await Promise.all([
+    prisma.userDocument.findMany({
+      where: { userId: req.user.id },
+      orderBy: { createdAt: 'desc' },
+    }),
+    prisma.vehicleDocument.findMany({
+      where: { driverId: req.user.id },
+      include: { vehicle: { select: { id: true, vehicleNumber: true } } },
+      orderBy: { updatedAt: 'desc' },
+    }),
+  ]);
+
+  return sendSuccess(res, {
+    message: 'Documents fetched successfully',
+    data: {
+      user_documents: userDocs.map((d) => ({
+        id: d.id,
+        doc_type: d.docType,
+        doc_number_masked: d.docNumberMasked,
+        file_url: toPublicUrl(d.fileUrl),
+        file_back_url: toPublicUrl(d.fileBackUrl),
+        status: d.status,
+        rejection_reason: d.rejectionReason || null,
+        verified_at: d.verifiedAt || null,
+        created_at: d.createdAt,
+        updated_at: d.updatedAt,
+      })),
+      vehicle_documents: vehicleDocs.map((d) => ({
+        id: d.id,
+        vehicle_id: d.vehicleId,
+        vehicle_number: d.vehicle?.vehicleNumber || null,
+        doc_type: d.docType,
+        document_number_masked: d.documentNumberMasked || null,
+        file_url: toPublicUrl(d.fileUrl),
+        expiry_date: d.expiryDate || null,
+        status: d.status,
+        rejection_reason: d.rejectionReason || null,
+        verified_at: d.verifiedAt || null,
+        updated_at: d.updatedAt,
+      })),
+    },
+  });
+});
+
+const uploadDocument = asyncHandler(async (req, res) => {
+  const docType = String(req.body.doc_type || '').trim().toLowerCase();
+  if (!['aadhaar', 'pan', 'dl', 'rc', 'bank'].includes(docType)) {
+    throw new AppError('doc_type must be aadhaar, pan, dl, rc, or bank', 400, null, 'INVALID_DOC_TYPE');
+  }
+  const consentGiven = req.body.consent_given === true || req.body.consent_given === 'true';
+  if (!consentGiven) {
+    throw new AppError('User consent (consent_given: true) is required before storing KYC documents', 400, null, 'CONSENT_REQUIRED');
+  }
+
+  let fileUrl = req.body.file_url ? String(req.body.file_url).trim() : null;
+  if (req.file) {
+    verifyUploadedFileMagicBytes(req.file.path, { allowPdf: true });
+    fileUrl = `/${env.uploadRelativeDir}/documents/${req.file.filename}`;
+  }
+  if (!fileUrl) {
+    throw new AppError('Document file or file_url is required', 400, null, 'FILE_REQUIRED');
+  }
+
+  const docNumber = String(req.body.doc_number || '').trim();
+  const masked = docNumber
+    ? (docType === 'aadhaar' ? maskAadhaar(docNumber) : maskDocumentNumber(docType, docNumber))
+    : '****';
+  const encrypted = docNumber && docType !== 'aadhaar' ? encrypt(docNumber) : null;
+
+  const doc = await prisma.userDocument.create({
+    data: {
+      userId: req.user.id,
+      docType,
+      docNumberMasked: masked,
+      docNumberEncrypted: encrypted,
+      fileUrl,
+      status: 'pending',
+      consentGivenAt: new Date(),
+    },
+  });
+
+  return sendSuccess(res, {
+    statusCode: 201,
+    message: 'Document uploaded and queued for verification',
+    data: {
+      id: doc.id,
+      doc_type: doc.docType,
+      doc_number_masked: doc.docNumberMasked,
+      file_url: toPublicUrl(doc.fileUrl),
+      status: doc.status,
+      created_at: doc.createdAt,
+    },
+  });
+});
+
+const replaceDocument = asyncHandler(async (req, res) => {
+  const { documentId } = req.params;
+  const existing = await prisma.userDocument.findFirst({
+    where: { id: documentId, userId: req.user.id },
+  });
+
+  if (existing) {
+    let fileUrl = req.body.file_url ? String(req.body.file_url).trim() : existing.fileUrl;
+    if (req.file) {
+      verifyUploadedFileMagicBytes(req.file.path, { allowPdf: true });
+      fileUrl = `/${env.uploadRelativeDir}/documents/${req.file.filename}`;
+    }
+    const docNumber = req.body.doc_number ? String(req.body.doc_number).trim() : null;
+    const updated = await prisma.userDocument.update({
+      where: { id: existing.id },
+      data: {
+        fileUrl,
+        ...(docNumber
+          ? {
+              docNumberMasked: existing.docType === 'aadhaar' ? maskAadhaar(docNumber) : maskDocumentNumber(existing.docType, docNumber),
+              docNumberEncrypted: existing.docType === 'aadhaar' ? null : encrypt(docNumber),
+            }
+          : {}),
+        status: 'pending',
+        rejectionReason: null,
+        verifiedAt: null,
+      },
+    });
+    return sendSuccess(res, {
+      message: 'Document replaced and queued for re-verification',
+      data: {
+        id: updated.id,
+        doc_type: updated.docType,
+        file_url: toPublicUrl(updated.fileUrl),
+        status: updated.status,
+        updated_at: updated.updatedAt,
+      },
+    });
+  }
+
+  const existingVehDoc = await prisma.vehicleDocument.findFirst({
+    where: { id: documentId, driverId: req.user.id },
+  });
+  if (!existingVehDoc) {
+    throw new AppError('Document not found in your account', 404, null, 'DOCUMENT_NOT_FOUND');
+  }
+
+  let fileUrl = req.body.file_url ? String(req.body.file_url).trim() : existingVehDoc.fileUrl;
+  if (req.file) {
+    verifyUploadedFileMagicBytes(req.file.path, { allowPdf: true });
+    fileUrl = `/${env.uploadRelativeDir}/vehicle-docs/${req.file.filename}`;
+  }
+  const updatedVehDoc = await prisma.vehicleDocument.update({
+    where: { id: existingVehDoc.id },
+    data: {
+      fileUrl,
+      status: 'PENDING',
+      rejectionReason: null,
+      verifiedAt: null,
+    },
+  });
+
+  return sendSuccess(res, {
+    message: 'Vehicle document replaced and queued for re-verification',
+    data: {
+      id: updatedVehDoc.id,
+      vehicle_id: updatedVehDoc.vehicleId,
+      doc_type: updatedVehDoc.docType,
+      file_url: toPublicUrl(updatedVehDoc.fileUrl),
+      status: updatedVehDoc.status,
+      updated_at: updatedVehDoc.updatedAt,
+    },
+  });
+});
+
 module.exports = {
   verifyPan,
   initAadhaar,
@@ -259,4 +432,7 @@ module.exports = {
   verifyFitness,
   verifyPermit,
   getPrivateDocumentFile,
+  listDocuments,
+  uploadDocument,
+  replaceDocument,
 };

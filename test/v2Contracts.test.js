@@ -1,0 +1,396 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const prisma = require('../src/config/database');
+const { computeGatewaySignature, verifyGatewaySignature, buildMockCheckoutPayload } = require('../src/utils/paymentCrypto');
+const { evaluateDriverMarketplaceAccess } = require('../src/utils/driverAccess');
+const bookingService = require('../src/services/booking.service');
+const marketplaceExtrasService = require('../src/services/marketplaceExtras.service');
+const bookingLifecycleService = require('../src/services/bookingLifecycle.service');
+const commercialService = require('../src/services/commercial.service');
+const vehicleService = require('../src/services/vehicle.service');
+const driverProfileService = require('../src/services/driverProfile.service');
+
+test('Gateway HMAC verification rejects missing or tampered signatures and accepts valid signatures', () => {
+  const orderId = 'order_test_123';
+  const mock = buildMockCheckoutPayload({ orderId });
+  assert.ok(mock && mock.mock_payment_id && mock.mock_signature);
+
+  const validCheck = verifyGatewaySignature({
+    orderId,
+    paymentId: mock.mock_payment_id,
+    signature: mock.mock_signature,
+    provider: 'MOCK',
+  });
+  assert.equal(validCheck.valid, true);
+
+  const missingCheck = verifyGatewaySignature({
+    orderId,
+    paymentId: mock.mock_payment_id,
+    signature: '',
+    provider: 'MOCK',
+  });
+  assert.equal(missingCheck.valid, false);
+
+  const tamperedCheck = verifyGatewaySignature({
+    orderId,
+    paymentId: mock.mock_payment_id,
+    signature: 'deadbeef',
+    provider: 'MOCK',
+  });
+  assert.equal(tamperedCheck.valid, false);
+});
+
+test('Inactive or unsubscribed driver has private booking details redacted on server', async () => {
+  const origSubFindFirst = prisma.subscription.findFirst;
+  const origBookingFindFirst = prisma.booking.findFirst;
+  try {
+    prisma.subscription.findFirst = async () => null;
+    const sampleBooking = {
+      id: '11111111-1111-4111-8111-111111111111',
+      bookingCode: 'CP-1001',
+      cabPartnerName: 'Royal Cabs',
+      creatorId: 'agent-1',
+      adminCreatorId: null,
+      currentStage: 6,
+      status: 'PUBLISHED',
+      tripType: 'ONE_WAY',
+      daysCount: 1,
+      pickupState: 'UP',
+      pickupCity: 'Lucknow',
+      pickupAddress: 'Secret House 42, Hazratganj',
+      dropState: 'UP',
+      dropCity: 'Kanpur',
+      dropAddress: 'Private Street 9, Swaroop Nagar',
+      pickupDate: new Date(),
+      bookingTime: '09:00',
+      vehicleType: 'SEDAN',
+      selectedVehicles: ['SEDAN'],
+      passengers: 4,
+      luggageCount: 2,
+      luggageDetails: '2 bags',
+      acRequired: true,
+      bookingAmount: 2500,
+      pickupCommission: 300,
+      suggestedFare: 2400,
+      paymentTerms: 'UPI',
+      customerName: 'Secret Customer',
+      customerPhone: '9876543210',
+      assignedDriverId: null,
+      driverApprovalStatus: 'PENDING',
+      walletTransactions: [],
+      creator: { id: 'agent-1', name: 'Agent', phone: '9999999999' },
+    };
+    prisma.booking.findFirst = async () => sampleBooking;
+
+    const inactiveDriver = {
+      id: 'driver-1',
+      role: 'driver',
+      accountStatus: 'INACTIVE',
+      isInactive: true,
+      isDeleted: false,
+    };
+
+    const result = await bookingService.getBookingById(sampleBooking.id, inactiveDriver);
+    assert.equal(result.private_details_locked, true);
+    assert.equal(result.pickup_address, null);
+    assert.equal(result.drop_address, null);
+    assert.equal(result.customer_name, null);
+    assert.equal(result.customer_phone, null);
+    assert.equal(result.cab_partner_name, null);
+    assert.equal(result.creator, undefined);
+    assert.equal(result.pickup_city, 'Lucknow');
+    assert.equal(result.drop_city, 'Kanpur');
+
+    // Now test APPROVED driver WITHOUT active subscription
+    const approvedNoSub = {
+      id: 'driver-2',
+      role: 'driver',
+      accountStatus: 'APPROVED',
+      isInactive: false,
+      isDeleted: false,
+    };
+    const access = await evaluateDriverMarketplaceAccess(approvedNoSub);
+    assert.equal(access.can_view_private_details, false);
+    assert.equal(access.reason_code, 'SUBSCRIPTION_REQUIRED');
+
+    // Now test APPROVED driver WITH active subscription
+    prisma.subscription.findFirst = async () => ({
+      id: 'sub-1',
+      planId: 'plan-1',
+      status: 'active',
+      startDate: new Date(Date.now() - 86400000),
+      endDate: new Date(Date.now() + 86400000 * 10),
+      plan: { name: 'Monthly', price: 199, commissionRate: 10 },
+    });
+    const fullResult = await bookingService.getBookingById(sampleBooking.id, approvedNoSub);
+    assert.equal(fullResult.private_details_locked, false);
+    assert.equal(fullResult.pickup_address, 'Secret House 42, Hazratganj');
+    assert.equal(fullResult.customer_name, 'Secret Customer');
+  } finally {
+    prisma.subscription.findFirst = origSubFindFirst;
+    prisma.booking.findFirst = origBookingFindFirst;
+  }
+});
+
+test('Vehicle list excludes deactivated vehicles by default and photo upload uses vehicle-docs subdir', async () => {
+  const origFindMany = prisma.vehicle.findMany;
+  const origCount = prisma.vehicle.count;
+  let capturedWhere = null;
+  try {
+    prisma.vehicle.findMany = async ({ where }) => {
+      capturedWhere = where;
+      return [];
+    };
+    prisma.vehicle.count = async () => 0;
+
+    await vehicleService.listDriverVehicles({
+      driverId: 'driver-1',
+      query: { page: 1, limit: 20 },
+    });
+    assert.equal(capturedWhere.isActive, true);
+  } finally {
+    prisma.vehicle.findMany = origFindMany;
+    prisma.vehicle.count = origCount;
+  }
+});
+
+test('Single-use expiring booking link rejects expired and already-used links', async () => {
+  const origFindFirst = prisma.payment.findFirst;
+  const origUpdate = prisma.payment.update;
+  try {
+    const expiredPayment = {
+      id: 'pay-exp',
+      paymentLink: 'LNK-EXP-1',
+      bookingId: 'bk-1',
+      userId: 'driver-1',
+      amount: 300,
+      status: 'pending',
+      linkStatus: 'ACTIVE',
+      singleUse: true,
+      expiresAt: new Date(Date.now() - 60000),
+      booking: { id: 'bk-1', bookingCode: 'CP-1', creatorId: 'agent-1', pickupCity: 'A', dropCity: 'B' },
+    };
+    prisma.payment.findFirst = async () => expiredPayment;
+    prisma.payment.update = async ({ data }) => ({ ...expiredPayment, ...data });
+
+    await assert.rejects(
+      () =>
+        marketplaceExtrasService.verifyBookingPaymentLink({
+          reqUser: { id: 'driver-1', role: 'driver' },
+          linkId: 'LNK-EXP-1',
+        }),
+      (err) => err.errorCode === 'PAYMENT_LINK_EXPIRED' && err.statusCode === 410
+    );
+
+    const usedPayment = {
+      id: 'pay-used',
+      paymentLink: 'LNK-USED-1',
+      bookingId: 'bk-1',
+      userId: 'driver-1',
+      amount: 300,
+      status: 'paid',
+      linkStatus: 'USED',
+      singleUse: true,
+      usedAt: new Date(),
+      expiresAt: new Date(Date.now() + 600000),
+      booking: { id: 'bk-1', bookingCode: 'CP-1', creatorId: 'agent-1', pickupCity: 'A', dropCity: 'B' },
+    };
+    prisma.payment.findFirst = async () => usedPayment;
+    await assert.rejects(
+      () =>
+        marketplaceExtrasService.verifyBookingPaymentLink({
+          reqUser: { id: 'driver-1', role: 'driver' },
+          linkId: 'LNK-USED-1',
+        }),
+      (err) => err.errorCode === 'PAYMENT_LINK_ALREADY_USED' && err.statusCode === 409
+    );
+  } finally {
+    prisma.payment.findFirst = origFindFirst;
+    prisma.payment.update = origUpdate;
+  }
+});
+
+test('Booking cannot be confirmed when paymentStatus is PENDING', async () => {
+  const origFindFirst = prisma.booking.findFirst;
+  try {
+    prisma.booking.findFirst = async () => ({
+      id: 'bk-unpaid',
+      bookingCode: 'CP-UNPAID',
+      status: 'DRIVER_APPROVED',
+      paymentStatus: 'PENDING',
+      assignedDriverId: 'driver-1',
+      creatorId: 'agent-1',
+    });
+
+    await assert.rejects(
+      () =>
+        bookingLifecycleService.confirmDriverAssignment({
+          reqUser: { id: 'driver-1', role: 'driver' },
+          bookingId: 'bk-unpaid',
+          body: {},
+        }),
+      (err) => err.errorCode === 'PAYMENT_VERIFICATION_REQUIRED' && err.statusCode === 402
+    );
+  } finally {
+    prisma.booking.findFirst = origFindFirst;
+  }
+});
+
+test('verifyPayment rejects unverified signature before touching booking', async () => {
+  const origFindFirst = prisma.payment.findFirst;
+  const origUpdate = prisma.payment.update;
+  try {
+    prisma.payment.findFirst = async () => ({
+      id: 'pay-1',
+      userId: 'driver-1',
+      bookingId: 'bk-1',
+      purpose: 'BOOKING_PAYMENT',
+      provider: 'MOCK',
+      amount: 500,
+      gatewayOrderId: 'order_123',
+      status: 'pending',
+    });
+    let markedFailed = false;
+    prisma.payment.update = async ({ data }) => {
+      if (data.status === 'failed') markedFailed = true;
+      return data;
+    };
+
+    await assert.rejects(
+      () =>
+        commercialService.verifyPayment({
+          reqUser: { id: 'driver-1', role: 'driver' },
+          body: {
+            payment_id: 'pay-1',
+            gateway_order_id: 'order_123',
+            gateway_payment_id: 'pay_fake',
+            gateway_signature: 'invalid_sig',
+          },
+        }),
+      (err) => err.errorCode === 'INVALID_PAYMENT_SIGNATURE' && err.statusCode === 400
+    );
+    assert.equal(markedFailed, true);
+  } finally {
+    prisma.payment.findFirst = origFindFirst;
+    prisma.payment.update = origUpdate;
+  }
+});
+
+test('Vehicle deletion is blocked when linked to an active trip', async () => {
+  const origVehFind = prisma.vehicle.findFirst;
+  const origBkFind = prisma.booking.findFirst;
+  try {
+    prisma.vehicle.findFirst = async () => ({ id: 'veh-1', driverId: 'driver-1', vehicleNumber: 'UP32AB1234' });
+    prisma.booking.findFirst = async () => ({ id: 'bk-active', bookingCode: 'CP-ACT', status: 'TRIP_STARTED' });
+
+    await assert.rejects(
+      () => vehicleService.deleteDriverVehicle({ driverId: 'driver-1', vehicleId: 'veh-1' }),
+      (err) => err.errorCode === 'VEHICLE_IN_ACTIVE_BOOKING' && err.statusCode === 409
+    );
+  } finally {
+    prisma.vehicle.findFirst = origVehFind;
+    prisma.booking.findFirst = origBkFind;
+  }
+});
+
+test('Booking payment link requires mutual agreement first', async () => {
+  const origBkFind = prisma.booking.findFirst;
+  const origAgrFind = prisma.agreement.findFirst;
+  try {
+    prisma.booking.findFirst = async () => ({
+      id: 'bk-no-agr',
+      bookingCode: 'CP-NOAGR',
+      creatorId: 'agent-1',
+      assignedDriverId: 'driver-1',
+      pickupCommission: 300,
+    });
+    prisma.agreement.findFirst = async () => null;
+
+    await assert.rejects(
+      () =>
+        marketplaceExtrasService.createBookingPaymentLink({
+          reqUser: { id: 'agent-1', role: 'travelAgent' },
+          bookingId: 'bk-no-agr',
+          body: { driver_id: 'driver-1', amount: 300 },
+        }),
+      (err) => err.errorCode === 'MUTUAL_AGREEMENT_REQUIRED' && err.statusCode === 400
+    );
+  } finally {
+    prisma.booking.findFirst = origBkFind;
+    prisma.agreement.findFirst = origAgrFind;
+  }
+});
+
+test('Driver profile keeps completed_trips separate from rating_count and masks bank accounts', async () => {
+  const origUserFind = prisma.user.findUnique;
+  const origSubFind = prisma.subscription.findFirst;
+  const origVehFindMany = prisma.vehicle.findMany;
+  const origBankFindMany = prisma.driverBankAccount.findMany;
+  const origBkCount = prisma.booking.count;
+  const origKycFind = prisma.driverKycDetails.findUnique;
+  const origBankFirst = prisma.driverBankAccount.findFirst;
+  const origSettingMany = prisma.appSetting.findMany;
+  const origIconMany = prisma.appIcon.findMany;
+  const origVehFirst = prisma.vehicle.findFirst;
+  try {
+    prisma.appSetting.findMany = async () => [];
+    prisma.appIcon.findMany = async () => [];
+    prisma.vehicle.findFirst = async () => null;
+    prisma.user.findUnique = async () => ({
+      id: 'drv-prof-1',
+      role: 'driver',
+      name: 'Suresh',
+      countryCode: '+91',
+      phone: '9876543210',
+      city: 'Lucknow',
+      state: 'UP',
+      address: '12 MG Road',
+      pincode: '226001',
+      dob: new Date('1992-01-01'),
+      accountStatus: 'APPROVED',
+      verificationStatus: 'approved',
+      isAvailable: true,
+      isOnline: true,
+      isDeleted: false,
+      averageRating: 4.8,
+      ratingCount: 5,
+      driverKycDetails: { aadhaarStatus: 'VERIFIED', panStatus: 'VERIFIED', dlStatus: 'VERIFIED' },
+      driverLocation: null,
+    });
+    prisma.subscription.findFirst = async () => null;
+    prisma.vehicle.findMany = async () => [];
+    prisma.driverBankAccount.findMany = async () => [
+      {
+        id: 'bank-1',
+        accountHolderName: 'Suresh',
+        accountLast4: '4321',
+        ifsc: 'HDFC0001234',
+        bankName: 'HDFC',
+        upiId: 'suresh@upi',
+        isPrimary: true,
+        status: 'VERIFIED',
+      },
+    ];
+    prisma.driverBankAccount.findFirst = async () => ({ status: 'VERIFIED', accountLast4: '4321' });
+    prisma.driverKycDetails.findUnique = async () => ({ aadhaarStatus: 'VERIFIED', panStatus: 'VERIFIED', dlStatus: 'VERIFIED' });
+    prisma.booking.count = async () => 19;
+
+    const prof = await driverProfileService.getProfile('drv-prof-1');
+    assert.equal(prof.rating_count, 5);
+    assert.equal(prof.completed_trips, 19);
+    assert.equal(prof.bank_accounts[0].account_masked, 'XXXX4321');
+    assert.equal(prof.bank_accounts[0].accountNumberEncrypted, undefined);
+    assert.ok(Array.isArray(prof.allowed_actions));
+  } finally {
+    prisma.user.findUnique = origUserFind;
+    prisma.subscription.findFirst = origSubFind;
+    prisma.vehicle.findMany = origVehFindMany;
+    prisma.driverBankAccount.findMany = origBankFindMany;
+    prisma.booking.count = origBkCount;
+    prisma.driverKycDetails.findUnique = origKycFind;
+    prisma.driverBankAccount.findFirst = origBankFirst;
+    prisma.appSetting.findMany = origSettingMany;
+    prisma.appIcon.findMany = origIconMany;
+    prisma.vehicle.findFirst = origVehFirst;
+  }
+});

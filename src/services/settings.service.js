@@ -1,4 +1,5 @@
 const prisma = require('../config/database');
+const env = require('../config/env');
 const { toPublicUrl } = require('../config/uploads');
 const logger = require('../utils/logger');
 
@@ -199,6 +200,14 @@ class SettingsService {
       support: {
         phone: this.getCachedSetting('support_phone', ''),
         email: this.getCachedSetting('support_email', '')
+      },
+      integrations: {
+        otp_mode: env.otp.mode,
+        payment_mode: env.payment.mode,
+        razorpay_key_id: env.payment.mode === 'razorpay' ? (env.payment.razorpayKeyId || null) : null,
+        kyc_provider_mode: env.kyc.providerMode,
+        fcm_enabled: env.fcm.mode === 'live' && Boolean(env.fcm.serverKey),
+        ws_chat_path: '/ws/chat'
       }
     };
   }

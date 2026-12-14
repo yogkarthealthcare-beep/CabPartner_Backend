@@ -2,6 +2,8 @@ const express = require('express');
 const verificationController = require('../../controllers/verification.controller');
 const validate = require('../../middlewares/validate');
 const { authenticate, authorizeRoles } = require('../../middlewares/auth');
+const { createSafeUploader } = require('../../config/uploads');
+const kycDocUpload = createSafeUploader({ subdir: 'documents', allowPdf: true, maxFiles: 1 });
 const {
   verifyPanSchema,
   aadhaarInitSchema,
@@ -81,8 +83,11 @@ router.post(
   verificationController.resubmitDocument
 );
 
-// /summary, /history & /documents/file MUST come before /:id so neither is treated as a UUID param
+// /summary, /history, /documents & /documents/file MUST come before /:id so none is treated as a UUID param
 router.get('/summary', verificationController.getKycSummary);
+router.get('/documents', verificationController.listDocuments);
+router.post('/documents/upload', kycDocUpload.single('file'), verificationController.uploadDocument);
+router.put('/documents/:documentId', kycDocUpload.single('file'), verificationController.replaceDocument);
 router.get('/documents/file', verificationController.getPrivateDocumentFile);
 
 router.get(

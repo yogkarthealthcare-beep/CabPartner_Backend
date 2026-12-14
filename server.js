@@ -3,6 +3,7 @@ const prisma = require('./src/config/database');
 const { ensureUploadDirs } = require('./src/config/uploads');
 const settingsService = require('./src/services/settings.service');
 const logger = require('./src/utils/logger');
+const { attachWebSocketServer } = require('./src/utils/wsServer');
 const app = require('./app');
 
 let server;
@@ -22,6 +23,7 @@ async function bootstrap() {
       'Cab Partner API server started'
     );
   });
+  attachWebSocketServer(server);
 }
 
 async function shutdown(signal) {

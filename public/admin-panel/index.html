@@ -3,18 +3,415 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Admin Panel Placeholder</title>
+  <title>Cab Partner — Central Admin Control Panel</title>
   <style>
-    body { font-family: system-ui, -apple-system, sans-serif; display: grid; place-items: center; min-height: 100vh; margin: 0; background: #0f172a; color: #e2e8f0; }
-    .card { padding: 2rem 2.5rem; border-radius: 12px; background: #1e293b; border: 1px solid #334155; max-width: 480px; text-align: center; }
-    code { background: #0f172a; padding: 0.15rem 0.4rem; border-radius: 4px; color: #38bdf8; }
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--text); }
+    header { display: flex; justify-content: space-between; align-items: center; padding: 14px 24px; border-bottom: 1px solid var(--border); background: #111827; }
+    header h1 { margin: 0; font-size: 18px; }
+    .container { max-width: 1280px; margin: 20px auto; padding: 0 20px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 20px; margin-bottom: 18px; overflow-x: auto; }
+    .login-box { max-width: 420px; margin: 72px auto; }
+    label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+    input, select, textarea { width: 100%; padding: 9px 11px; border-radius: 8px; border: 1px solid var(--border); background: #0f172a; color: var(--text); margin-bottom: 12px; font-size: 14px; }
+    button { padding: 8px 14px; border-radius: 8px; border: none; background: var(--accent); color: #0f172a; font-weight: 700; cursor: pointer; font-size: 13px; }
+    button.secondary { background: #334155; color: var(--text); }
+    button.success { background: var(--green); color: #052e16; }
+    button.danger { background: var(--red); color: #fff; }
+    .tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+    .tabs button.active { background: var(--accent); color: #0f172a; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 16px; }
+    .kpi { background: #0f172a; border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
+    .kpi .label { font-size: 12px; color: var(--muted); }
+    .kpi .val { font-size: 22px; font-weight: 800; margin-top: 4px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; font-size: 12px; }
+    .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; }
+    .pill.green { background: rgba(34,197,94,0.2); color: #86efac; }
+    .pill.amber { background: rgba(245,158,11,0.2); color: #fcd34d; }
+    .pill.red { background: rgba(239,68,68,0.2); color: #fca5a5; }
+    .row-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+    .hidden { display: none; }
+    .toolbar { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+    .msg { padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; font-size: 13px; }
+    .msg.err { background: rgba(239,68,68,0.18); border: 1px solid var(--red); color: #fecaca; }
+    .msg.ok { background: rgba(34,197,94,0.18); border: 1px solid var(--green); color: #bbf7d0; }
+    dialog { background: var(--card); color: var(--text); border: 1px solid var(--border); border-radius: 12px; padding: 20px; width: min(500px, 94vw); }
+    dialog::backdrop { background: rgba(0,0,0,0.65); }
   </style>
 </head>
 <body>
-  <div class="card">
-    <h1>Admin Panel</h1>
-    <p>Static admin panel files can be deployed into <code>public/admin-panel/</code> and served at <code>/admin-panel</code>.</p>
-    <p>Admin API base URL: <code>/api/v1/admin</code></p>
+  <header>
+    <h1>Cab Partner Central Admin Panel</h1>
+    <div id="headerUser" class="hidden">
+      <span id="adminEmailLabel" style="margin-right:12px;color:#94a3b8;font-size:13px;"></span>
+      <button class="secondary" onclick="logout()">Logout</button>
+    </div>
+  </header>
+
+  <div class="container">
+    <div id="flash"></div>
+
+    <div id="loginView" class="card login-box">
+      <h2 style="margin-top:0;">Admin Sign In</h2>
+      <form id="loginForm">
+        <label>Email</label>
+        <input type="email" id="loginEmail" required placeholder="admin@cabpartner.com" />
+        <label>Password</label>
+        <input type="password" id="loginPassword" required placeholder="Enter password" />
+        <button type="submit" style="width:100%;">Sign In</button>
+      </form>
+    </div>
+
+    <div id="appView" class="hidden">
+      <div class="tabs">
+        <button id="tab-reports" class="active" onclick="switchTab('reports')">Reports</button>
+        <button id="tab-plans" class="secondary" onclick="switchTab('plans')">Subscriptions</button>
+        <button id="tab-commission" class="secondary" onclick="switchTab('commission')">Commission Rules</button>
+        <button id="tab-settlements" class="secondary" onclick="switchTab('settlements')">Settlements</button>
+        <button id="tab-drivers" class="secondary" onclick="switchTab('drivers')">Drivers</button>
+        <button id="tab-agents" class="secondary" onclick="switchTab('agents')">Agents</button>
+        <button id="tab-vehicles" class="secondary" onclick="switchTab('vehicles')">Vehicles</button>
+        <button id="tab-kyc" class="secondary" onclick="switchTab('kyc')">KYC Docs</button>
+        <button id="tab-bookings" class="secondary" onclick="switchTab('bookings')">Bookings</button>
+        <button id="tab-payments" class="secondary" onclick="switchTab('payments')">Payments</button>
+        <button id="tab-disputes" class="secondary" onclick="switchTab('disputes')">Disputes</button>
+        <button id="tab-withdrawals" class="secondary" onclick="switchTab('withdrawals')">Withdrawals</button>
+        <button id="tab-audit" class="secondary" onclick="switchTab('audit')">Audit Logs</button>
+      </div>
+
+      <section id="panel-reports" class="card">
+        <div class="toolbar"><h2 style="margin:0;">Platform Summary &amp; Reports</h2><button class="secondary" onclick="loadReports()">Refresh</button></div>
+        <div class="grid" id="reportsSummary"></div>
+      </section>
+
+      <section id="panel-plans" class="card hidden">
+        <div class="toolbar"><h2 style="margin:0;">Subscription Plans &amp; Pricing</h2><button onclick="openPlanModal()">+ Create Plan</button></div>
+        <table><thead><tr><th>Plan</th><th>Price (INR)</th><th>Duration</th><th>Commission %</th><th>Limit</th><th>Role</th><th>Status</th><th>Actions</th></tr></thead><tbody id="plansBody"></tbody></table>
+      </section>
+
+      <section id="panel-commission" class="card hidden">
+        <h2 style="margin-top:0;">Commission &amp; Commercial Rules</h2>
+        <form id="commissionForm" style="max-width:540px;">
+          <label>Commission Type</label>
+          <select id="commType"><option value="PERCENT">PERCENT</option><option value="FIXED">FIXED</option></select>
+          <label>Default Commission (%)</label><input type="number" step="0.01" id="commPct" />
+          <label>Fixed Commission Amount (INR)</label><input type="number" step="0.01" id="commFixed" />
+          <label>Minimum Commission (INR)</label><input type="number" step="0.01" id="commMin" />
+          <label>Maximum Commission (INR)</label><input type="number" step="0.01" id="commMax" />
+          <label>Platform Share (%)</label><input type="number" step="0.01" id="commPlatShare" />
+          <label>Creator Share (%)</label><input type="number" step="0.01" id="commCreatorShare" />
+          <label>Settlement Trigger</label><input type="text" id="commTrigger" />
+          <button type="submit">Save Commission Rules</button>
+        </form>
+      </section>
+
+      <section id="panel-settlements" class="card hidden">
+        <div class="toolbar">
+          <h2 style="margin:0;">Commission Settlements</h2>
+          <div style="display:flex;gap:8px;"><select id="settlementFilter" style="width:auto;margin:0;" onchange="loadSettlements()"><option value="">All</option><option value="PENDING">PENDING</option><option value="SETTLED">SETTLED</option><option value="DISPUTED">DISPUTED</option></select><button class="secondary" onclick="loadSettlements()">Refresh</button></div>
+        </div>
+        <div class="grid" id="settlementSummary"></div>
+        <table><thead><tr><th>Booking</th><th>Driver</th><th>Gross</th><th>Commission</th><th>Penalty</th><th>Net</th><th>Status</th><th>Action</th></tr></thead><tbody id="settlementsBody"></tbody></table>
+      </section>
+
+      <section id="panel-drivers" class="card hidden">
+        <div class="toolbar"><h2 style="margin:0;">Drivers</h2><select id="driverFilter" style="width:auto;margin:0;" onchange="loadDrivers()"><option value="">All</option><option value="PENDING_REVIEW">PENDING_REVIEW</option><option value="APPROVED">APPROVED</option><option value="INACTIVE">INACTIVE</option><option value="SUSPENDED">SUSPENDED</option></select></div>
+        <table><thead><tr><th>Driver</th><th>City / State</th><th>Account</th><th>KYC</th><th>Vehicles</th><th>Actions</th></tr></thead><tbody id="driversBody"></tbody></table>
+      </section>
+
+      <section id="panel-agents" class="card hidden">
+        <div class="toolbar"><h2 style="margin:0;">Travel Agents</h2><button class="secondary" onclick="loadAgents()">Refresh</button></div>
+        <table><thead><tr><th>Agent / Agency</th><th>City / State</th><th>GST</th><th>Status</th><th>Actions</th></tr></thead><tbody id="agentsBody"></tbody></table>
+      </section>
+
+      <section id="panel-vehicles" class="card hidden">
+        <div class="toolbar"><h2 style="margin:0;">Vehicle Verification</h2><button class="secondary" onclick="loadVehicles()">Refresh</button></div>
+        <table><thead><tr><th>Vehicle #</th><th>Category / Model</th><th>Driver</th><th>RC Status</th><th>Verified</th><th>Actions</th></tr></thead><tbody id="vehiclesBody"></tbody></table>
+      </section>
+
+      <section id="panel-kyc" class="card hidden">
+        <div class="toolbar"><h2 style="margin:0;">KYC &amp; Vehicle Documents</h2><button class="secondary" onclick="loadKycDocs()">Refresh</button></div>
+        <table><thead><tr><th>Source</th><th>User / Vehicle</th><th>Type</th><th>Number</th><th>Status</th><th>Actions</th></tr></thead><tbody id="kycBody"></tbody></table>
+      </section>
+
+      <section id="panel-bookings" class="card hidden">
+        <div class="toolbar"><h2 style="margin:0;">Bookings</h2><button class="secondary" onclick="loadBookings()">Refresh</button></div>
+        <table><thead><tr><th>Code</th><th>Route</th><th>Fare / Comm</th><th>Status</th><th>Payment</th><th>Driver</th></tr></thead><tbody id="bookingsBody"></tbody></table>
+      </section>
+
+      <section id="panel-payments" class="card hidden">
+        <div class="toolbar"><h2 style="margin:0;">Payments &amp; Links</h2><button class="secondary" onclick="loadPayments()">Refresh</button></div>
+        <table><thead><tr><th>Payment ID</th><th>Booking</th><th>Purpose</th><th>Amount</th><th>Status / Link</th><th>Verified</th></tr></thead><tbody id="paymentsBody"></tbody></table>
+      </section>
+
+      <section id="panel-disputes" class="card hidden">
+        <div class="toolbar"><h2 style="margin:0;">Disputes</h2><button class="secondary" onclick="loadDisputes()">Refresh</button></div>
+        <table><thead><tr><th>Booking</th><th>Reason</th><th>Status</th><th>Resolution</th><th>Actions</th></tr></thead><tbody id="disputesBody"></tbody></table>
+      </section>
+
+      <section id="panel-withdrawals" class="card hidden">
+        <div class="toolbar"><h2 style="margin:0;">Wallet Withdrawals</h2><button class="secondary" onclick="loadWithdrawals()">Refresh</button></div>
+        <table><thead><tr><th>User</th><th>Amount</th><th>Bank / UPI</th><th>Status</th><th>Actions</th></tr></thead><tbody id="withdrawalsBody"></tbody></table>
+      </section>
+
+      <section id="panel-audit" class="card hidden">
+        <div class="toolbar"><h2 style="margin:0;">Admin Audit Logs</h2><button class="secondary" onclick="loadAuditLogs()">Refresh</button></div>
+        <table><thead><tr><th>Action</th><th>Entity</th><th>Admin</th><th>Time</th></tr></thead><tbody id="auditBody"></tbody></table>
+      </section>
+    </div>
   </div>
+
+  <dialog id="planDialog">
+    <h3 id="planDialogTitle" style="margin-top:0;">Subscription Plan</h3>
+    <form id="planForm">
+      <input type="hidden" id="planId" />
+      <label>Name</label><input type="text" id="planName" required />
+      <label>Code</label><input type="text" id="planCode" />
+      <label>Price (INR)</label><input type="number" step="0.01" min="0" id="planPrice" required />
+      <label>Duration (Days)</label><input type="number" min="1" id="planDuration" required />
+      <label>Commission Rate (%)</label><input type="number" step="0.01" min="0" max="100" id="planCommission" />
+      <label>Booking Limit</label><input type="number" min="1" id="planLimit" />
+      <label>Applicable Role</label><select id="planRole"><option value="driver">driver</option><option value="travelAgent">travelAgent</option><option value="ALL">ALL</option></select>
+      <label><input type="checkbox" id="planActive" style="width:auto;margin-right:6px;" checked /> Active</label>
+      <div class="row-actions" style="justify-content:flex-end;"><button type="button" class="secondary" onclick="document.getElementById('planDialog').close()">Cancel</button><button type="submit">Save</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="settleDialog">
+    <h3 style="margin-top:0;">Commission Settlement</h3>
+    <form id="settleForm">
+      <input type="hidden" id="settleEarningId" />
+      <label>Settlement Status</label><select id="settleStatus"><option value="SETTLED">SETTLED</option><option value="PENDING">PENDING</option><option value="DISPUTED">DISPUTED</option></select>
+      <label>Platform Commission (INR)</label><input type="number" step="0.01" min="0" id="settleCommission" required />
+      <label>Penalty Deducted (INR)</label><input type="number" step="0.01" min="0" id="settlePenalty" required />
+      <label>Settlement Reference</label><input type="text" id="settleRef" />
+      <label>Note</label><input type="text" id="settleNote" />
+      <label><input type="checkbox" id="settleCreditWallet" style="width:auto;margin-right:6px;" /> Credit Net Earning to Driver Wallet</label>
+      <div class="row-actions" style="justify-content:flex-end;"><button type="button" class="secondary" onclick="document.getElementById('settleDialog').close()">Cancel</button><button type="submit" class="success">Save</button></div>
+    </form>
+  </dialog>
+
+  <script>
+    const TOKEN_KEY = 'cab_partner_admin_token';
+    const EMAIL_KEY = 'cab_partner_admin_email';
+    const TABS = ['reports','plans','commission','settlements','drivers','agents','vehicles','kyc','bookings','payments','disputes','withdrawals','audit'];
+    let cachedPlans = [], cachedSettlements = [];
+
+    const esc = (v) => (v == null ? '' : String(v)).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    const flash = (msg, isErr = false) => { document.getElementById('flash').innerHTML = msg ? `<div class="msg ${isErr?'err':'ok'}">${esc(msg)}</div>` : ''; };
+
+    async function api(path, opts = {}) {
+      const token = localStorage.getItem(TOKEN_KEY);
+      const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
+      if (token) headers.Authorization = 'Bearer ' + token;
+      const res = await fetch('/api/v1' + path, { ...opts, headers });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || json.success === false) { if (res.status === 401) logout(); throw new Error(json.message || ('HTTP ' + res.status)); }
+      return json.data;
+    }
+
+    function logout() { localStorage.removeItem(TOKEN_KEY); localStorage.removeItem(EMAIL_KEY); document.getElementById('loginView').classList.remove('hidden'); document.getElementById('appView').classList.add('hidden'); document.getElementById('headerUser').classList.add('hidden'); }
+    function showApp() { document.getElementById('loginView').classList.add('hidden'); document.getElementById('appView').classList.remove('hidden'); document.getElementById('headerUser').classList.remove('hidden'); document.getElementById('adminEmailLabel').textContent = localStorage.getItem(EMAIL_KEY) || ''; loadReports(); }
+
+    function switchTab(name) {
+      for (const t of TABS) {
+        document.getElementById('panel-' + t).classList.toggle('hidden', t !== name);
+        document.getElementById('tab-' + t).className = t === name ? 'active' : 'secondary';
+      }
+      ({ reports: loadReports, plans: loadPlans, commission: loadCommissionSettings, settlements: loadSettlements, drivers: loadDrivers, agents: loadAgents, vehicles: loadVehicles, kyc: loadKycDocs, bookings: loadBookings, payments: loadPayments, disputes: loadDisputes, withdrawals: loadWithdrawals, audit: loadAuditLogs }[name])();
+    }
+
+    document.getElementById('loginForm').addEventListener('submit', async (e) => {
+      e.preventDefault(); flash('');
+      try {
+        const data = await api('/admin/auth/login', { method: 'POST', body: JSON.stringify({ email: document.getElementById('loginEmail').value.trim(), password: document.getElementById('loginPassword').value }) });
+        localStorage.setItem(TOKEN_KEY, data.token); localStorage.setItem(EMAIL_KEY, data.admin?.email || ''); showApp();
+      } catch (err) { flash(err.message, true); }
+    });
+
+    async function loadReports() {
+      try {
+        const d = await api('/admin/reports');
+        document.getElementById('reportsSummary').innerHTML = `
+          <div class="kpi"><div class="label">Drivers (Approved / Total)</div><div class="val">${esc(d.users?.approved_drivers)} / ${esc(d.users?.total_drivers)}</div></div>
+          <div class="kpi"><div class="label">Travel Agents</div><div class="val">${esc(d.users?.total_agents)}</div></div>
+          <div class="kpi"><div class="label">Bookings (Confirmed / Total)</div><div class="val">${esc(d.bookings?.confirmed)} / ${esc(d.bookings?.total)}</div></div>
+          <div class="kpi"><div class="label">Active Subscriptions</div><div class="val">${esc(d.subscriptions?.active_subscriptions)}</div></div>
+          <div class="kpi"><div class="label">Paid Payments Total</div><div class="val">₹${Number(d.financials?.total_paid_payments||0).toFixed(2)}</div></div>
+          <div class="kpi"><div class="label">Total Commission</div><div class="val">₹${Number(d.financials?.total_commission||0).toFixed(2)}</div></div>
+          <div class="kpi"><div class="label">Open Disputes</div><div class="val">${esc(d.disputes?.open_disputes)}</div></div>`;
+      } catch (err) { flash(err.message, true); }
+    }
+
+    async function loadPlans() {
+      try {
+        const data = await api('/admin/subscription-plans'); cachedPlans = data.items || [];
+        document.getElementById('plansBody').innerHTML = cachedPlans.map((p) => `<tr><td><strong>${esc(p.name)}</strong><div style="color:#94a3b8;font-size:11px;">${esc(p.code||'')}</div></td><td>₹${Number(p.price).toFixed(2)}</td><td>${esc(p.duration_days)}d</td><td>${p.commission_rate!=null?esc(p.commission_rate)+'%':'Default'}</td><td>${p.booking_limit!=null?esc(p.booking_limit):'Unlimited'}</td><td>${esc(p.applicable_role)}</td><td><span class="pill ${p.is_active?'green':'red'}">${p.is_active?'ACTIVE':'INACTIVE'}</span></td><td><button class="secondary" onclick="openPlanModal('${esc(p.plan_id)}')">Edit</button></td></tr>`).join('') || '<tr><td colspan="8">No plans.</td></tr>';
+      } catch (err) { flash(err.message, true); }
+    }
+
+    function openPlanModal(planId = '') {
+      const p = cachedPlans.find((x) => x.plan_id === planId);
+      document.getElementById('planDialogTitle').textContent = p ? 'Edit Plan' : 'Create Plan';
+      document.getElementById('planId').value = p?.plan_id || '';
+      document.getElementById('planName').value = p?.name || '';
+      document.getElementById('planCode').value = p?.code || '';
+      document.getElementById('planPrice').value = p ? p.price : '199';
+      document.getElementById('planDuration').value = p ? p.duration_days : '30';
+      document.getElementById('planCommission').value = p?.commission_rate ?? '';
+      document.getElementById('planLimit').value = p?.booking_limit ?? '';
+      document.getElementById('planRole').value = p?.applicable_role || 'driver';
+      document.getElementById('planActive').checked = p ? !!p.is_active : true;
+      document.getElementById('planDialog').showModal();
+    }
+
+    document.getElementById('planForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const id = document.getElementById('planId').value;
+      const payload = { name: document.getElementById('planName').value.trim(), code: document.getElementById('planCode').value.trim() || null, price: Number(document.getElementById('planPrice').value), duration_days: parseInt(document.getElementById('planDuration').value, 10), commission_rate: document.getElementById('planCommission').value !== '' ? Number(document.getElementById('planCommission').value) : null, booking_limit: document.getElementById('planLimit').value !== '' ? parseInt(document.getElementById('planLimit').value, 10) : null, applicable_role: document.getElementById('planRole').value, is_active: document.getElementById('planActive').checked };
+      try {
+        await api(id ? '/admin/subscription-plans/' + encodeURIComponent(id) : '/admin/subscription-plans', { method: id ? 'PATCH' : 'POST', body: JSON.stringify(payload) });
+        document.getElementById('planDialog').close(); flash('Subscription plan saved.'); loadPlans();
+      } catch (err) { flash(err.message, true); }
+    });
+
+    async function loadCommissionSettings() {
+      try {
+        const d = await api('/admin/commission-settings');
+        document.getElementById('commType').value = d.default_commission_type || 'PERCENT';
+        document.getElementById('commPct').value = d.default_commission_percent ?? 10;
+        document.getElementById('commFixed').value = d.fixed_commission_amount ?? 0;
+        document.getElementById('commMin').value = d.min_commission ?? 0;
+        document.getElementById('commMax').value = d.max_commission ?? 100000;
+        document.getElementById('commPlatShare').value = d.platform_share_percent ?? 100;
+        document.getElementById('commCreatorShare').value = d.creator_share_percent ?? 0;
+        document.getElementById('commTrigger').value = d.settlement_trigger || 'TRIP_COMPLETION';
+      } catch (err) { flash(err.message, true); }
+    }
+
+    document.getElementById('commissionForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        await api('/admin/commission-settings', { method: 'PATCH', body: JSON.stringify({ default_commission_type: document.getElementById('commType').value, default_commission_percent: Number(document.getElementById('commPct').value), fixed_commission_amount: Number(document.getElementById('commFixed').value), min_commission: Number(document.getElementById('commMin').value), max_commission: Number(document.getElementById('commMax').value), platform_share_percent: Number(document.getElementById('commPlatShare').value), creator_share_percent: Number(document.getElementById('commCreatorShare').value), settlement_trigger: document.getElementById('commTrigger').value.trim() }) });
+        flash('Commission rules saved.');
+      } catch (err) { flash(err.message, true); }
+    });
+
+    async function loadSettlements() {
+      try {
+        const st = document.getElementById('settlementFilter').value;
+        const data = await api('/admin/settlements' + (st ? '?settlement_status=' + encodeURIComponent(st) : ''));
+        const s = data.summary || {}; cachedSettlements = data.items || [];
+        document.getElementById('settlementSummary').innerHTML = `<div class="kpi"><div class="label">Gross</div><div class="val">₹${Number(s.total_gross||0).toFixed(2)}</div></div><div class="kpi"><div class="label">Commission</div><div class="val">₹${Number(s.total_commission||0).toFixed(2)}</div></div><div class="kpi"><div class="label">Driver Net</div><div class="val">₹${Number(s.total_net_earning||0).toFixed(2)}</div></div><div class="kpi"><div class="label">Pending / Settled</div><div class="val">${esc(s.pending_count||0)} / ${esc(s.settled_count||0)}</div></div>`;
+        document.getElementById('settlementsBody').innerHTML = cachedSettlements.map((r) => `<tr><td>${esc(r.booking?.bookingCode||r.booking_id)}</td><td>${esc(r.driver?.name||r.driver_id)}</td><td>₹${Number(r.gross_amount).toFixed(2)}</td><td>₹${Number(r.commission_deducted).toFixed(2)}</td><td>₹${Number(r.penalty_deducted).toFixed(2)}</td><td>₹${Number(r.net_earning).toFixed(2)}</td><td><span class="pill ${r.settlement_status==='SETTLED'?'green':'amber'}">${esc(r.settlement_status)}</span></td><td><button onclick="openSettleModal('${esc(r.earning_id)}')">Settle</button></td></tr>`).join('') || '<tr><td colspan="8">No settlements.</td></tr>';
+      } catch (err) { flash(err.message, true); }
+    }
+
+    function openSettleModal(id) {
+      const r = cachedSettlements.find((x) => x.earning_id === id); if (!r) return;
+      document.getElementById('settleEarningId').value = r.earning_id;
+      document.getElementById('settleStatus').value = r.settlement_status === 'PENDING' ? 'SETTLED' : r.settlement_status;
+      document.getElementById('settleCommission').value = r.commission_deducted;
+      document.getElementById('settlePenalty').value = r.penalty_deducted;
+      document.getElementById('settleRef').value = r.settlement_ref || '';
+      document.getElementById('settleNote').value = r.settlement_note || '';
+      document.getElementById('settleCreditWallet').checked = false;
+      document.getElementById('settleDialog').showModal();
+    }
+
+    document.getElementById('settleForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        await api('/admin/settlements/' + encodeURIComponent(document.getElementById('settleEarningId').value) + '/settle', { method: 'POST', body: JSON.stringify({ settlement_status: document.getElementById('settleStatus').value, commission_deducted: Number(document.getElementById('settleCommission').value), penalty_deducted: Number(document.getElementById('settlePenalty').value), settlement_ref: document.getElementById('settleRef').value.trim() || undefined, settlement_note: document.getElementById('settleNote').value.trim() || undefined, credit_driver_wallet: document.getElementById('settleCreditWallet').checked }) });
+        document.getElementById('settleDialog').close(); flash('Settlement updated.'); loadSettlements();
+      } catch (err) { flash(err.message, true); }
+    });
+
+    async function loadDrivers() {
+      try {
+        const st = document.getElementById('driverFilter').value;
+        const data = await api('/admin/drivers' + (st ? '?account_status=' + encodeURIComponent(st) : ''));
+        document.getElementById('driversBody').innerHTML = (data.items || []).map((d) => `<tr><td><strong>${esc(d.name)}</strong><div>${esc(d.country_code)} ${esc(d.phone)}</div></td><td>${esc(d.city||'')}, ${esc(d.state||'')}</td><td><span class="pill ${d.account_status==='APPROVED'?'green':'amber'}">${esc(d.account_status)}</span></td><td>${esc(d.verification_status)}</td><td>${(d.vehicles||[]).map((v)=>esc(v.vehicleNumber)).join(', ')||'None'}</td><td class="row-actions"><button class="success" onclick="setDriverStatus('${esc(d.id)}','APPROVED')">Approve</button><button class="secondary" onclick="setDriverStatus('${esc(d.id)}','INACTIVE')">Inactivate</button><button class="danger" onclick="setDriverStatus('${esc(d.id)}','SUSPENDED')">Suspend</button></td></tr>`).join('') || '<tr><td colspan="6">No drivers.</td></tr>';
+      } catch (err) { flash(err.message, true); }
+    }
+    async function setDriverStatus(id, st) { try { await api('/admin/drivers/' + encodeURIComponent(id) + '/status', { method: 'PATCH', body: JSON.stringify({ account_status: st }) }); flash('Driver updated.'); loadDrivers(); } catch (err) { flash(err.message, true); } }
+
+    async function loadAgents() {
+      try {
+        const data = await api('/admin/agents');
+        document.getElementById('agentsBody').innerHTML = (data.items || []).map((a) => `<tr><td><strong>${esc(a.name)}</strong><div>${esc(a.agency_name||'')} • ${esc(a.phone)}</div></td><td>${esc(a.city||'')}, ${esc(a.state||'')}</td><td>${esc(a.gst_number||'-')}</td><td>${esc(a.account_status)}</td><td class="row-actions"><button class="success" onclick="setAgentStatus('${esc(a.id)}','APPROVED')">Approve</button><button class="danger" onclick="setAgentStatus('${esc(a.id)}','SUSPENDED')">Suspend</button></td></tr>`).join('') || '<tr><td colspan="5">No agents.</td></tr>';
+      } catch (err) { flash(err.message, true); }
+    }
+    async function setAgentStatus(id, st) { try { await api('/admin/agents/' + encodeURIComponent(id) + '/status', { method: 'PATCH', body: JSON.stringify({ account_status: st }) }); flash('Agent updated.'); loadAgents(); } catch (err) { flash(err.message, true); } }
+
+    async function loadVehicles() {
+      try {
+        const data = await api('/admin/vehicles');
+        document.getElementById('vehiclesBody').innerHTML = (data.items || []).map((v) => `<tr><td>${esc(v.vehicle_number)}</td><td>${esc(v.category||'')} ${esc(v.model||'')}</td><td>${esc(v.driver?.name||'')}</td><td>${esc(v.rc_status)}</td><td>${v.is_verified?'Yes':'No'}</td><td class="row-actions"><button class="success" onclick="verifyVeh('${esc(v.id)}','APPROVE')">Verify</button><button class="danger" onclick="verifyVeh('${esc(v.id)}','REJECT')">Reject</button></td></tr>`).join('') || '<tr><td colspan="6">No vehicles.</td></tr>';
+      } catch (err) { flash(err.message, true); }
+    }
+    async function verifyVeh(id, action) { try { await api('/admin/vehicles/' + encodeURIComponent(id) + '/verify', { method: 'PATCH', body: JSON.stringify({ action }) }); flash('Vehicle updated.'); loadVehicles(); } catch (err) { flash(err.message, true); } }
+
+    async function loadKycDocs() {
+      try {
+        const d = await api('/admin/kyc');
+        const rows = [ ...(d.user_documents||[]).map((x)=>({...x, label: x.user?.name||''})), ...(d.vehicle_documents||[]).map((x)=>({...x, label: (x.driver?.name||'')+' ('+(x.vehicle?.vehicleNumber||'')+')'})) ];
+        document.getElementById('kycBody').innerHTML = rows.map((r) => `<tr><td>${esc(r.source)}</td><td>${esc(r.label)}</td><td>${esc(r.doc_type)}</td><td>${esc(r.doc_number_masked||r.document_number_masked||'-')}</td><td>${esc(r.status)}</td><td class="row-actions"><button class="success" onclick="reviewKyc('${esc(r.id)}','APPROVE')">Approve</button><button class="danger" onclick="reviewKyc('${esc(r.id)}','REJECT')">Reject</button></td></tr>`).join('') || '<tr><td colspan="6">No documents.</td></tr>';
+      } catch (err) { flash(err.message, true); }
+    }
+    async function reviewKyc(id, action) { try { await api('/admin/kyc/' + encodeURIComponent(id), { method: 'PATCH', body: JSON.stringify({ action }) }); flash('Document reviewed.'); loadKycDocs(); } catch (err) { flash(err.message, true); } }
+
+    async function loadBookings() {
+      try {
+        const data = await api('/admin/bookings');
+        document.getElementById('bookingsBody').innerHTML = (data.items || []).map((b) => `<tr><td>${esc(b.booking_code||b.id)}</td><td>${esc(b.pickup_city||'')} → ${esc(b.drop_city||'')}</td><td>₹${esc(b.booking_amount||0)} / ₹${esc(b.pickup_commission||0)}</td><td>${esc(b.status)}</td><td>${esc(b.payment_status)}</td><td>${esc(b.assigned_driver?.name||'-')}</td></tr>`).join('') || '<tr><td colspan="6">No bookings.</td></tr>';
+      } catch (err) { flash(err.message, true); }
+    }
+
+    async function loadPayments() {
+      try {
+        const data = await api('/admin/payments');
+        document.getElementById('paymentsBody').innerHTML = (data.items || []).map((p) => `<tr><td>${esc(p.payment_id)}</td><td>${esc(p.booking_code||p.booking_id||'-')}</td><td>${esc(p.purpose)}</td><td>₹${Number(p.amount).toFixed(2)}</td><td>${esc(p.status)} / ${esc(p.link_status)}</td><td>${p.signature_verified?'Yes':'No'}</td></tr>`).join('') || '<tr><td colspan="6">No payments.</td></tr>';
+      } catch (err) { flash(err.message, true); }
+    }
+
+    async function loadDisputes() {
+      try {
+        const data = await api('/admin/disputes');
+        document.getElementById('disputesBody').innerHTML = (data.items || []).map((d) => `<tr><td>${esc(d.bookingId)}</td><td>${esc(d.reason)}</td><td>${esc(d.status)}</td><td>${esc(d.resolution||'-')}</td><td class="row-actions"><button class="success" onclick="resolveDispute('${esc(d.id)}','RESOLVED')">Resolve</button><button class="danger" onclick="resolveDispute('${esc(d.id)}','REJECTED')">Reject</button></td></tr>`).join('') || '<tr><td colspan="5">No disputes.</td></tr>';
+      } catch (err) { flash(err.message, true); }
+    }
+    async function resolveDispute(id, status) { try { await api('/admin/disputes/' + encodeURIComponent(id), { method: 'PATCH', body: JSON.stringify({ status, resolution: 'Reviewed by admin' }) }); flash('Dispute updated.'); loadDisputes(); } catch (err) { flash(err.message, true); } }
+
+    async function loadWithdrawals() {
+      try {
+        const data = await api('/admin/withdrawals');
+        document.getElementById('withdrawalsBody').innerHTML = (data.items || []).map((w) => `<tr><td>${esc(w.user?.name||'')}</td><td>₹${Number(w.amount).toFixed(2)}</td><td>${esc(w.bank_details?.account_number||w.bank_details?.upi_id||'')}</td><td>${esc(w.status)}</td><td class="row-actions"><button class="success" onclick="reviewPayout('${esc(w.payout_id)}','processed')">Processed</button><button class="danger" onclick="reviewPayout('${esc(w.payout_id)}','rejected')">Reject</button></td></tr>`).join('') || '<tr><td colspan="5">No withdrawals.</td></tr>';
+      } catch (err) { flash(err.message, true); }
+    }
+    async function reviewPayout(id, status) { try { await api('/admin/withdrawals/' + encodeURIComponent(id), { method: 'PATCH', body: JSON.stringify({ status }) }); flash('Withdrawal updated.'); loadWithdrawals(); } catch (err) { flash(err.message, true); } }
+
+    async function loadAuditLogs() {
+      try {
+        const data = await api('/admin/audit-logs');
+        document.getElementById('auditBody').innerHTML = (data.items || []).map((l) => `<tr><td>${esc(l.action)}</td><td>${esc(l.entity)} (${esc(l.entityId)})</td><td>${esc(l.admin?.email||l.adminId)}</td><td>${esc(l.createdAt)}</td></tr>`).join('') || '<tr><td colspan="4">No audit logs.</td></tr>';
+      } catch (err) { flash(err.message, true); }
+    }
+
+    if (localStorage.getItem(TOKEN_KEY)) showApp();
+  </script>
 </body>
 </html>

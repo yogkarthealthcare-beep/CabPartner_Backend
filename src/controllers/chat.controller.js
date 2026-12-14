@@ -86,6 +86,53 @@ const markConversationRead = asyncHandler(async (req, res) => {
   });
 });
 
+const requestBookingChat = asyncHandler(async (req, res) => {
+  const result = await chatService.requestBookingChat({
+    bookingId: req.params.bookingId,
+    reqUser: req.user,
+    body: req.body || {}
+  });
+  return sendSuccess(res, {
+    statusCode: 201,
+    message: 'Booking chat initiated',
+    data: result
+  });
+});
+
+const getUnreadCount = asyncHandler(async (req, res) => {
+  const result = await chatService.getUnreadChatCount(req.user);
+  return sendSuccess(res, {
+    message: 'Unread chat count fetched',
+    data: result
+  });
+});
+
+const reportConversation = asyncHandler(async (req, res) => {
+  const result = await chatService.reportOrBlockConversation({
+    conversationId: req.params.conversationId,
+    reqUser: req.user,
+    action: 'REPORT',
+    reason: req.body?.reason
+  });
+  return sendSuccess(res, {
+    message: 'Conversation reported successfully',
+    data: result
+  });
+});
+
+const blockConversation = asyncHandler(async (req, res) => {
+  const result = await chatService.reportOrBlockConversation({
+    conversationId: req.params.conversationId,
+    reqUser: req.user,
+    action: 'BLOCK',
+    reason: req.body?.reason
+  });
+  return sendSuccess(res, {
+    message: 'Conversation blocked successfully',
+    data: result
+  });
+});
+
 module.exports = {
   getGlobalQuickOptions,
   getBookingChatOptions,
@@ -93,5 +140,9 @@ module.exports = {
   sendBookingChatMessage,
   approveBookingDriver,
   listConversations,
-  markConversationRead
+  markConversationRead,
+  requestBookingChat,
+  getUnreadCount,
+  reportConversation,
+  blockConversation
 };

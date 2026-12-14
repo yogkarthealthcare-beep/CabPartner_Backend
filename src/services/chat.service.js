@@ -7,6 +7,8 @@ const { paginatePrismaQuery } = require('../utils/pagination');
 const { toPublicUrl } = require('../config/uploads');
 const settingsService = require('./settings.service');
 const notificationService = require('./notification.service');
+const { evaluateDriverMarketplaceAccess } = require('../utils/driverAccess');
+const { broadcastToUser } = require('../utils/wsServer');
 
 dayjs.extend(utc);
 dayjs.extend(timezone);
@@ -159,6 +161,7 @@ function formatChatMessage(msg) {
     is_quick_message: msg.isQuickMessage,
     quick_message_key: msg.quickMessageKey || null,
     suggested_replies: Array.isArray(msg.suggestedReplies) ? msg.suggestedReplies : [],
+    delivery_status: msg.readAt ? 'READ' : (msg.deliveryStatus || 'SENT'),
     read_at: msg.readAt ? msg.readAt.toISOString() : null,
     date: zoned.format('YYYY-MM-DD'),
     time: zoned.format('HH:mm:ss'),
@@ -211,7 +214,7 @@ async function getBookingChatMessages({ bookingId, reqUser, query }) {
       senderId: { not: reqUser.id },
       readAt: null
     },
-    data: { readAt: new Date() }
+    data: { readAt: new Date(), deliveryStatus: 'READ' }
   });
 
   // Present each chunk chronologically (oldest -> newest) for chat UI
@@ -295,6 +298,13 @@ async function sendBookingChatMessage({ bookingId, reqUser, body }) {
       ? booking.creatorId || booking.adminCreatorId || null
       : booking.assignedDriverId || null;
 
+  const blockedChat = await prisma.chat.findFirst({
+    where: { bookingId: booking.id, status: 'BLOCKED' }
+  });
+  if (blockedChat) {
+    throw new AppError('This conversation has been blocked and cannot receive new messages', 403, null, 'CHAT_BLOCKED');
+  }
+
   const created = await prisma.bookingChatMessage.create({
     data: {
       bookingId: booking.id,
@@ -304,11 +314,23 @@ async function sendBookingChatMessage({ bookingId, reqUser, body }) {
       messageText: finalText,
       isQuickMessage,
       quickMessageKey,
-      suggestedReplies
+      suggestedReplies,
+      deliveryStatus: 'SENT'
     }
   });
 
   if (recipientId) {
+    const wsDelivered = broadcastToUser(recipientId, 'NEW_MESSAGE', {
+      booking_id: booking.id,
+      message: formatChatMessage(created)
+    });
+    if (wsDelivered > 0) {
+      await prisma.bookingChatMessage.update({
+        where: { id: created.id },
+        data: { deliveryStatus: 'DELIVERED' }
+      });
+      created.deliveryStatus = 'DELIVERED';
+    }
     notificationService
       .createAndDispatchNotification({
         userId: recipientId,
@@ -475,14 +497,163 @@ async function markConversationRead({ conversationId, reqUser }) {
       senderId: { not: reqUser.id },
       readAt: null
     },
-    data: { readAt: now }
+    data: { readAt: now, deliveryStatus: 'READ' }
   });
+
+  const peerId = booking.assignedDriverId === reqUser.id ? booking.creatorId : booking.assignedDriverId;
+  if (peerId) {
+    broadcastToUser(peerId, 'MESSAGES_READ', {
+      conversation_id: booking.id,
+      booking_id: booking.id,
+      read_at: now.toISOString()
+    });
+  }
 
   return {
     conversation_id: booking.id,
     booking_id: booking.id,
     marked_count: result.count,
     read_at: now
+  };
+}
+
+async function requestBookingChat({ bookingId, reqUser, body = {} }) {
+  const booking = await resolveBookingOrThrow(bookingId);
+  if (reqUser.role === 'driver') {
+    const access = await evaluateDriverMarketplaceAccess(reqUser);
+    if (!access.can_view_private_details) {
+      throw new AppError(
+        access.reason_message,
+        403,
+        { requires_subscription: !access.has_active_subscription },
+        access.reason_code
+      );
+    }
+  }
+
+  const agentId = booking.creatorId || booking.adminCreatorId;
+  const driverId = reqUser.role === 'driver' ? reqUser.id : (body.driver_id || booking.assignedDriverId);
+  if (!agentId || !driverId) {
+    throw new AppError('Both booking creator and driver_id are required to initiate chat', 400, null, 'PARTICIPANTS_REQUIRED');
+  }
+  if (reqUser.role === 'travelAgent' && booking.creatorId !== reqUser.id) {
+    throw new AppError('Only booking creator can request chat with a driver', 403, null, 'FORBIDDEN');
+  }
+
+  const chat = await prisma.chat.upsert({
+    where: {
+      bookingId_agentId_driverId: { bookingId: booking.id, agentId, driverId }
+    },
+    update: { status: 'OPEN' },
+    create: {
+      bookingId: booking.id,
+      agentId,
+      driverId,
+      status: 'OPEN'
+    }
+  });
+
+  if (['PUBLISHED', 'open'].includes(booking.status)) {
+    await prisma.booking.update({
+      where: { id: booking.id },
+      data: {
+        status: 'chatStarted',
+        chatEnabled: true,
+        ...(booking.assignedDriverId ? {} : { assignedDriverId: driverId, driverApprovalStatus: 'APPROVED' })
+      }
+    });
+  }
+
+  const recipientId = reqUser.id === driverId ? agentId : driverId;
+  if (recipientId) {
+    broadcastToUser(recipientId, 'CHAT_REQUESTED', {
+      booking_id: booking.id,
+      chat_id: chat.id,
+      requested_by: reqUser.id
+    });
+    await notificationService.createAndDispatchNotification({
+      userId: recipientId,
+      type: 'CHAT_REQUEST',
+      title: `Chat Request (${booking.bookingCode || booking.id})`,
+      body: `${reqUser.name || 'Partner'} started a booking chat with you.`,
+      referenceId: booking.id,
+      data: { booking_id: booking.id, chat_id: chat.id }
+    });
+  }
+
+  return {
+    chat_id: chat.id,
+    booking_id: booking.id,
+    booking_code: booking.bookingCode,
+    agent_id: agentId,
+    driver_id: driverId,
+    status: chat.status,
+    chat_enabled: true
+  };
+}
+
+async function getUnreadChatCount(reqUser) {
+  const bookings = await prisma.booking.findMany({
+    where: {
+      assignedDriverId: { not: null },
+      OR: [{ creatorId: reqUser.id }, { assignedDriverId: reqUser.id }]
+    },
+    select: { id: true }
+  });
+  const ids = bookings.map((b) => b.id);
+  const unreadCount = ids.length
+    ? await prisma.bookingChatMessage.count({
+        where: {
+          bookingId: { in: ids },
+          senderId: { not: reqUser.id },
+          readAt: null
+        }
+      })
+    : 0;
+
+  return { unread_count: unreadCount };
+}
+
+async function reportOrBlockConversation({ conversationId, reqUser, action, reason }) {
+  const booking = await resolveBookingOrThrow(conversationId);
+  assertAuthorizedForBookingChat(booking, reqUser);
+
+  const agentId = booking.creatorId || booking.adminCreatorId;
+  const driverId = booking.assignedDriverId;
+  if (!agentId || !driverId) {
+    throw new AppError('Conversation participants not found', 404, null, 'CONVERSATION_NOT_FOUND');
+  }
+
+  const isBlock = action === 'BLOCK';
+  const chat = await prisma.chat.upsert({
+    where: { bookingId_agentId_driverId: { bookingId: booking.id, agentId, driverId } },
+    update: {
+      status: isBlock ? 'BLOCKED' : 'REPORTED',
+      ...(isBlock ? { blockedById: reqUser.id } : { reportedById: reqUser.id }),
+      reportReason: reason || null
+    },
+    create: {
+      bookingId: booking.id,
+      agentId,
+      driverId,
+      status: isBlock ? 'BLOCKED' : 'REPORTED',
+      ...(isBlock ? { blockedById: reqUser.id } : { reportedById: reqUser.id }),
+      reportReason: reason || null
+    }
+  });
+
+  if (isBlock) {
+    await prisma.booking.update({
+      where: { id: booking.id },
+      data: { chatEnabled: false }
+    });
+  }
+
+  return {
+    chat_id: chat.id,
+    conversation_id: booking.id,
+    status: chat.status,
+    reason: chat.reportReason || null
   };
 }
 
@@ -496,5 +667,8 @@ module.exports = {
   approveBookingDriver,
   listConversations,
   markConversationRead,
+  requestBookingChat,
+  getUnreadChatCount,
+  reportOrBlockConversation,
   formatChatMessage
 };

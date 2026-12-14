@@ -13,12 +13,15 @@ const masterRoutes = require('./app/master.routes');
 const paymentRoutes = require('./app/payment.routes');
 const subscriptionRoutes = require('./app/subscription.routes');
 const ratingRoutes = require('./app/rating.routes');
+const disputeRoutes = require('./app/dispute.routes');
 const adminAuthRoutes = require('./admin/adminAuth.routes');
 const adminRoutes = require('./admin/admin.routes');
 const bookingController = require('../controllers/booking.controller');
+const marketplaceExtrasController = require('../controllers/marketplaceExtras.controller');
 const validate = require('../middlewares/validate');
 const { authenticate, authorizeRoles } = require('../middlewares/auth');
 const { myPostedBookingsQuerySchema } = require('../validators/booking.validator');
+const { respondNegotiationSchema, upsertAgreementSchema } = require('../validators/marketplaceExtras.validator');
 
 const router = express.Router();
 
@@ -66,6 +69,23 @@ router.use('/master', masterRoutes);
 router.use('/payments', paymentRoutes);
 router.use('/subscriptions', subscriptionRoutes);
 router.use('/ratings', ratingRoutes);
+router.use('/disputes', disputeRoutes);
+
+// Top-level Negotiation & Agreement action aliases
+router.post(
+  '/negotiations/:negotiationId/respond',
+  authenticate(),
+  authorizeRoles('travelAgent', 'driver', 'admin'),
+  validate({ body: respondNegotiationSchema }),
+  marketplaceExtrasController.respondNegotiation
+);
+router.post(
+  '/agreements/:agreementId/accept',
+  authenticate(),
+  authorizeRoles('travelAgent', 'driver', 'admin'),
+  validate({ body: upsertAgreementSchema }),
+  marketplaceExtrasController.upsertAgreement
+);
 
 // Admin auth & management
 router.use('/admin/auth', adminAuthRoutes);

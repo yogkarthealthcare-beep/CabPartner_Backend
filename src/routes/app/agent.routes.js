@@ -22,6 +22,8 @@ router.put('/profile', validate({ body: updateAgentProfileSchema }), agentContro
 router.put('/profile/photo', profilePhotoUpload.single('photo'), agentController.updateProfilePhoto);
 router.post('/change-mobile', validate({ body: changeMobileSchema }), agentController.changeMobile);
 router.put('/device-token', validate({ body: agentDeviceTokenSchema }), agentController.registerDeviceToken);
+router.delete('/device-token', agentController.removeDeviceToken);
+router.get('/commission-ledger', agentController.getCommissionLedger);
 router.delete('/account', agentController.deleteAccount);
 
 module.exports = router;

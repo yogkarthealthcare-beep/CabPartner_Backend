@@ -7,19 +7,24 @@ const { paginatePrismaQuery } = require('../utils/pagination');
 const settingsService = require('./settings.service');
 const notificationService = require('./notification.service');
 const { parseBookingDateInput } = require('../validators/booking.validator');
+const { evaluateDriverMarketplaceAccess } = require('../utils/driverAccess');
 
 const OPEN_FOR_APPLICATION_STATUSES = [
   'PUBLISHED',
   'open',
   'chatStarted',
   'negotiating',
+  'AGREEMENT_PENDING',
+  'AGREED',
   'mutuallyAgreed',
+  'LINK_SENT',
+  'PAYMENT_PENDING',
 ];
 
 const CONFIRMED_STATUSES = ['DRIVER_APPROVED', 'CONFIRMED', 'confirmed'];
-const ACTIVE_TRIP_STATUSES = ['ARRIVED', 'STARTED', 'started'];
+const ACTIVE_TRIP_STATUSES = ['ARRIVED', 'STARTED', 'TRIP_STARTED', 'started'];
 const COMPLETED_STATUSES = ['COMPLETED', 'completed'];
-const CANCELLED_STATUSES = ['CANCELLED', 'cancelled'];
+const CANCELLED_STATUSES = ['CANCELLED', 'cancelled', 'EXPIRED'];
 
 async function resolveBookingOrThrow(bookingIdOrCode) {
   const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
@@ -102,6 +107,16 @@ async function acceptOrApplyBooking({ reqUser, bookingId, body }) {
       'DRIVER_NOT_APPROVED'
     );
   }
+  const driverAccess = await evaluateDriverMarketplaceAccess(driver);
+  if (!driverAccess.has_active_subscription) {
+    throw new AppError(
+      driverAccess.reason_message,
+      403,
+      { requires_subscription: true },
+      'SUBSCRIPTION_REQUIRED'
+    );
+  }
+
   if (!driver.isAvailable) {
     throw new AppError(
       'Driver must be online/available to accept bookings. Update availability first.',
@@ -364,7 +379,7 @@ async function assignDriverToBooking({ reqUser, bookingId, body }) {
 
   const updated = await prisma.$transaction(async (tx) => {
     const lockedRows = await tx.$queryRawUnsafe(
-      `SELECT id, status, "assignedDriverId", "bookingCode" FROM bookings WHERE id = $1 FOR UPDATE`,
+      `SELECT id, status, "assignedDriverId", "bookingCode", "paymentStatus" FROM bookings WHERE id = $1 FOR UPDATE`,
       bookingMeta.id
     );
     const locked = lockedRows[0];
@@ -430,7 +445,9 @@ async function assignDriverToBooking({ reqUser, bookingId, body }) {
       },
     });
 
-    const nextStatus = body.require_driver_confirmation ? 'DRIVER_APPROVED' : 'CONFIRMED';
+    // Booking cannot transition to CONFIRMED until payment is verified server-side
+    const isPaymentVerified = locked.paymentStatus === 'PAID';
+    const nextStatus = isPaymentVerified && !body.require_driver_confirmation ? 'CONFIRMED' : 'DRIVER_APPROVED';
 
     const savedBooking = await tx.booking.update({
       where: { id: locked.id },
@@ -441,7 +458,7 @@ async function assignDriverToBooking({ reqUser, bookingId, body }) {
         driverApprovedAt: now,
         driverApprovedBy: reqUser.id,
         chatEnabled: true,
-        requireDriverConfirmation: Boolean(body.require_driver_confirmation),
+        requireDriverConfirmation: Boolean(body.require_driver_confirmation || !isPaymentVerified),
         tripStartOtpHash,
         tripStartOtpEncrypted,
         tripStartOtpExpiresAt: new Date(now.getTime() + 72 * 60 * 60 * 1000),
@@ -490,6 +507,8 @@ async function assignDriverToBooking({ reqUser, bookingId, body }) {
     booking_id: updated.id,
     booking_code: updated.bookingCode,
     status: updated.status,
+    payment_status: updated.paymentStatus,
+    requires_payment_verification: updated.paymentStatus !== 'PAID',
     assigned_driver_id: updated.assignedDriverId,
     assigned_vehicle_id: updated.assignedVehicleId,
     driver_approval_status: updated.driverApprovalStatus,
@@ -519,6 +538,14 @@ async function confirmDriverAssignment({ reqUser, bookingId, body }) {
       400,
       null,
       'INVALID_BOOKING_STATUS'
+    );
+  }
+  if (bookingMeta.paymentStatus !== 'PAID') {
+    throw new AppError(
+      'Booking cannot be confirmed until payment is verified on the server.',
+      402,
+      { requires_payment_verification: true, payment_status: bookingMeta.paymentStatus || 'PENDING' },
+      'PAYMENT_VERIFICATION_REQUIRED'
     );
   }
 
@@ -842,10 +869,21 @@ async function completeTrip({ reqUser, bookingId, body }) {
       (baseFare + tollCharges + parkingCharges + waitingCharges + extraCharges).toFixed(2)
     );
 
+    const commissionType = String(settingsService.getCachedSetting('default_commission_type', 'PERCENT')).toUpperCase();
+    const fixedCommissionAmt = Number(settingsService.getCachedSetting('fixed_commission_amount', '0')) || 0;
+    const minCommission = Number(settingsService.getCachedSetting('min_commission', '0')) || 0;
+    const maxCommission = Number(settingsService.getCachedSetting('max_commission', '1000000')) || 1000000;
+
+    let computedCommission =
+      commissionType === 'FIXED' && fixedCommissionAmt > 0
+        ? fixedCommissionAmt
+        : (baseFare * commissionPct) / 100;
+    computedCommission = Math.min(maxCommission, Math.max(minCommission, computedCommission));
+
     const platformCommission =
       locked.pickupCommission !== null && locked.pickupCommission !== undefined
         ? Number(Number(locked.pickupCommission).toFixed(2))
-        : Number(((baseFare * commissionPct) / 100).toFixed(2));
+        : Number(computedCommission.toFixed(2));
 
     const driverEarnings = Number(Math.max(0, finalFare - platformCommission).toFixed(2));
     const paymentStatus = body.payment_mode === 'CASH' || Number(body.cash_collected || 0) >= finalFare
@@ -887,7 +925,7 @@ async function completeTrip({ reqUser, bookingId, body }) {
         netEarning: driverEarnings,
         paymentMode: body.payment_mode || 'ONLINE',
         cashCollected: Number(body.cash_collected || 0),
-        settlementStatus: paymentStatus === 'PAID' ? 'SETTLED' : 'PENDING',
+        settlementStatus: 'PENDING',
       },
       create: {
         driverId,
@@ -901,7 +939,7 @@ async function completeTrip({ reqUser, bookingId, body }) {
         netEarning: driverEarnings,
         paymentMode: body.payment_mode || 'ONLINE',
         cashCollected: Number(body.cash_collected || 0),
-        settlementStatus: paymentStatus === 'PAID' ? 'SETTLED' : 'PENDING',
+        settlementStatus: 'PENDING',
       },
     });
 
@@ -967,6 +1005,7 @@ async function completeTrip({ reqUser, bookingId, body }) {
     final_fare: Number(result.finalFare || 0),
     platform_commission: Number(result.platformCommission || 0),
     driver_earnings: Number(result.driverEarnings || 0),
+    settlement_status: 'PENDING',
     payment_mode: result.paymentMode,
     payment_status: result.paymentStatus,
   };

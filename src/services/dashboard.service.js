@@ -4,6 +4,7 @@ const timezone = require('dayjs/plugin/timezone');
 const prisma = require('../config/database');
 const settingsService = require('./settings.service');
 const { formatBooking } = require('./booking.service');
+const { getDriverSubscriptionSummary } = require('../utils/driverAccess');
 const { parseBookingDateInput } = require('../validators/booking.validator');
 
 dayjs.extend(utc);
@@ -61,8 +62,10 @@ async function getAgentDashboard(agentId, query) {
     groupedCounts,
     todayBookings,
     pendingApplications,
+    pendingAgreements,
     aggAmounts,
     wallet,
+    agentUser,
     recentBookings,
   ] = await Promise.all([
     prisma.booking.groupBy({
@@ -82,6 +85,12 @@ async function getAgentDashboard(agentId, query) {
         booking: { creatorId: agentId },
       },
     }),
+    prisma.agreement.count({
+      where: {
+        mutuallyAgreed: false,
+        booking: { creatorId: agentId },
+      },
+    }),
     prisma.booking.aggregate({
       where: {
         ...baseWhere,
@@ -94,6 +103,10 @@ async function getAgentDashboard(agentId, query) {
       },
     }),
     prisma.wallet.findUnique({ where: { userId: agentId }, select: { balance: true } }),
+    prisma.user.findUnique({
+      where: { id: agentId },
+      select: { verificationStatus: true, accountStatus: true },
+    }),
     prisma.booking.findMany({
       where: baseWhere,
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
@@ -134,6 +147,9 @@ async function getAgentDashboard(agentId, query) {
     completed_bookings: completedBookings,
     cancelled_bookings: cancelledBookings,
     pending_driver_applications: pendingApplications,
+    pending_agreements_count: pendingAgreements,
+    verification_status: agentUser?.verificationStatus || 'pending',
+    account_status: agentUser?.accountStatus || 'APPROVED',
     total_booking_amount: Number(aggAmounts._sum?.bookingAmount || 0),
     total_commission: Number(
       Number(aggAmounts._sum?.pickupCommission || 0) +
@@ -158,12 +174,15 @@ async function getDriverDashboard(driverId, query) {
 
   const [
     driver,
+    subSummary,
     availableBookings,
     tripCounts,
     todayEarningAgg,
     monthEarningAgg,
     totalEarningAgg,
     pendingPaymentAgg,
+    pendingAgreementsCount,
+    receivedLinksCount,
     wallet,
     vehicleCount,
     recentTrips,
@@ -178,6 +197,7 @@ async function getDriverDashboard(driverId, query) {
         accountStatus: true,
       },
     }),
+    getDriverSubscriptionSummary(driverId),
     prisma.booking.count({
       where: {
         assignedDriverId: null,
@@ -204,6 +224,18 @@ async function getDriverDashboard(driverId, query) {
     prisma.driverEarning.aggregate({
       where: { driverId, settlementStatus: 'PENDING' },
       _sum: { netEarning: true },
+    }),
+    prisma.agreement.count({
+      where: { driverId, mutuallyAgreed: false },
+    }),
+    prisma.payment.count({
+      where: {
+        userId: driverId,
+        purpose: 'BOOKING_PAYMENT',
+        linkStatus: 'ACTIVE',
+        status: 'pending',
+        expiresAt: { gt: new Date() },
+      },
     }),
     prisma.wallet.findUnique({ where: { userId: driverId }, select: { balance: true } }),
     prisma.vehicle.count({ where: { driverId, isActive: true } }),
@@ -250,7 +282,12 @@ async function getDriverDashboard(driverId, query) {
     is_online: Boolean(driver?.isOnline),
     is_available: Boolean(driver?.isAvailable),
     kyc_status: driver?.verificationStatus || 'pending',
+    verification_status: driver?.verificationStatus || 'pending',
     account_status: driver?.accountStatus || 'PENDING_REVIEW',
+    subscription_status: subSummary.has_active_subscription ? 'ACTIVE' : 'INACTIVE',
+    has_active_subscription: subSummary.has_active_subscription,
+    pending_agreements_count: pendingAgreementsCount,
+    received_booking_links_count: receivedLinksCount,
     vehicle_count: vehicleCount,
     recent_trips: recentTrips.map(formatBooking),
   };

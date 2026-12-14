@@ -60,6 +60,28 @@ const registerDeviceToken = asyncHandler(async (req, res) => {
   });
 });
 
+const removeDeviceToken = asyncHandler(async (req, res) => {
+  const data = await agentProfileService.removeAgentDeviceToken({
+    userId: req.user.id,
+    fcmToken: req.body?.fcm_token || req.query?.fcm_token || null,
+  });
+  return sendSuccess(res, {
+    message: 'Device token removed successfully',
+    data,
+  });
+});
+
+const getCommissionLedger = asyncHandler(async (req, res) => {
+  const data = await agentProfileService.getCreatorCommissionLedger({
+    userId: req.user.id,
+    query: req.query,
+  });
+  return sendSuccess(res, {
+    message: 'Creator commission ledger fetched successfully',
+    data,
+  });
+});
+
 module.exports = {
   getProfile,
   updateProfile,
@@ -67,4 +89,6 @@ module.exports = {
   changeMobile,
   deleteAccount,
   registerDeviceToken,
+  removeDeviceToken,
+  getCommissionLedger,
 };

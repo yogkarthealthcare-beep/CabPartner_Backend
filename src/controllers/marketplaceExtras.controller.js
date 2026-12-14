@@ -26,6 +26,19 @@ const createNegotiation = asyncHandler(async (req, res) => {
   });
 });
 
+const respondNegotiation = asyncHandler(async (req, res) => {
+  const data = await marketplaceExtrasService.respondToNegotiation({
+    reqUser: req.user,
+    bookingId: req.params.bookingId || null,
+    negotiationId: req.params.negotiationId,
+    body: req.body
+  });
+  return sendSuccess(res, {
+    message: `Negotiation ${req.body.action === 'ACCEPT' ? 'accepted' : 'rejected'} successfully`,
+    data
+  });
+});
+
 const getAgreement = asyncHandler(async (req, res) => {
   const data = await marketplaceExtrasService.getAgreement({
     reqUser: req.user,
@@ -41,13 +54,26 @@ const getAgreement = asyncHandler(async (req, res) => {
 const upsertAgreement = asyncHandler(async (req, res) => {
   const data = await marketplaceExtrasService.upsertOrAcceptAgreement({
     reqUser: req.user,
-    bookingId: req.params.bookingId,
+    bookingId: req.params.bookingId || null,
+    agreementId: req.params.agreementId || null,
     body: req.body
   });
   return sendSuccess(res, {
     message: data.mutually_agreed
       ? 'Mutual booking agreement confirmed'
       : 'Booking agreement updated',
+    data
+  });
+});
+
+const rejectAgreement = asyncHandler(async (req, res) => {
+  const data = await marketplaceExtrasService.rejectAgreement({
+    reqUser: req.user,
+    bookingId: req.params.bookingId,
+    body: req.body
+  });
+  return sendSuccess(res, {
+    message: 'Booking agreement rejected',
     data
   });
 });
@@ -136,10 +162,47 @@ const createBookingPaymentLink = asyncHandler(async (req, res) => {
 const getBookingPaymentLink = asyncHandler(async (req, res) => {
   const data = await marketplaceExtrasService.getBookingPaymentLink({
     reqUser: req.user,
-    linkId: req.params.linkId
+    linkId: req.params.linkId,
+    token: req.query.token
   });
   return sendSuccess(res, {
     message: 'Booking payment link fetched successfully',
+    data
+  });
+});
+
+const verifyBookingPaymentLink = asyncHandler(async (req, res) => {
+  const data = await marketplaceExtrasService.verifyBookingPaymentLink({
+    reqUser: req.user,
+    linkId: req.params.linkId,
+    token: req.body?.verification_token || req.query.token
+  });
+  return sendSuccess(res, {
+    message: 'Booking payment link is valid',
+    data
+  });
+});
+
+const expireBookingPaymentLink = asyncHandler(async (req, res) => {
+  const data = await marketplaceExtrasService.expireBookingPaymentLink({
+    reqUser: req.user,
+    linkId: req.params.linkId,
+    reason: req.body?.reason
+  });
+  return sendSuccess(res, {
+    message: 'Booking payment link expired successfully',
+    data
+  });
+});
+
+const createOrderForBookingPaymentLink = asyncHandler(async (req, res) => {
+  const data = await marketplaceExtrasService.createOrderForBookingPaymentLink({
+    reqUser: req.user,
+    linkId: req.params.linkId
+  });
+  return sendSuccess(res, {
+    statusCode: 201,
+    message: 'Payment checkout order created for booking link',
     data
   });
 });
@@ -156,11 +219,46 @@ const payBookingPaymentLink = asyncHandler(async (req, res) => {
   });
 });
 
+const getSharedBookingByToken = asyncHandler(async (req, res) => {
+  const data = await marketplaceExtrasService.getSharedBookingByToken({
+    reqUser: req.user,
+    token: req.params.token
+  });
+  return sendSuccess(res, {
+    message: 'Shared booking link verified successfully',
+    data
+  });
+});
+
+const deleteBookingShareLink = asyncHandler(async (req, res) => {
+  const data = await marketplaceExtrasService.deleteBookingShareLink({
+    reqUser: req.user,
+    bookingId: req.params.bookingId
+  });
+  return sendSuccess(res, {
+    message: 'Booking share link invalidated successfully',
+    data
+  });
+});
+
+const listDriverBookingLinks = asyncHandler(async (req, res) => {
+  const data = await marketplaceExtrasService.listDriverReceivedBookingLinks({
+    reqUser: req.user,
+    query: req.query
+  });
+  return sendSuccess(res, {
+    message: 'Received booking links fetched successfully',
+    data
+  });
+});
+
 module.exports = {
   listNegotiations,
   createNegotiation,
+  respondNegotiation,
   getAgreement,
   upsertAgreement,
+  rejectAgreement,
   listSavedBookings,
   saveBooking,
   unsaveBooking,
@@ -169,5 +267,11 @@ module.exports = {
   listMyRatings,
   createBookingPaymentLink,
   getBookingPaymentLink,
-  payBookingPaymentLink
+  verifyBookingPaymentLink,
+  expireBookingPaymentLink,
+  createOrderForBookingPaymentLink,
+  payBookingPaymentLink,
+  getSharedBookingByToken,
+  deleteBookingShareLink,
+  listDriverBookingLinks
 };

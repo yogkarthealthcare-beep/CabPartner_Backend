@@ -67,7 +67,7 @@ const publishBooking = asyncHandler(async (req, res) => {
 });
 
 const listBookings = asyncHandler(async (req, res) => {
-  const result = await bookingService.listBookings(req.query);
+  const result = await bookingService.listBookings(req.query, req.user);
   return sendSuccess(res, {
     message: 'Bookings fetched successfully',
     data: result
@@ -85,8 +85,19 @@ const getMyPostedBookings = asyncHandler(async (req, res) => {
   });
 });
 
+const getMyAcceptedBookings = asyncHandler(async (req, res) => {
+  const result = await bookingService.listMyAcceptedBookings({
+    reqUser: req.user,
+    query: req.query
+  });
+  return sendSuccess(res, {
+    message: 'My accepted bookings fetched successfully',
+    data: result
+  });
+});
+
 const getBookingById = asyncHandler(async (req, res) => {
-  const booking = await bookingService.getBookingById(req.params.id);
+  const booking = await bookingService.getBookingById(req.params.id, req.user);
   return sendSuccess(res, {
     message: 'Booking fetched successfully',
     data: { booking }
@@ -101,5 +112,6 @@ module.exports = {
   publishBooking,
   listBookings,
   getMyPostedBookings,
+  getMyAcceptedBookings,
   getBookingById
 };

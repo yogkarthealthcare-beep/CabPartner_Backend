@@ -5,6 +5,7 @@ const prisma = require('../config/database');
 const AppError = require('../utils/AppError');
 const { toPublicUrl } = require('../config/uploads');
 const { parseUserDate } = require('../utils/dateFormat');
+const { encrypt, maskDocumentNumber } = require('../utils/crypto');
 const settingsService = require('./settings.service');
 const smsService = require('./sms.service');
 const {
@@ -12,6 +13,7 @@ const {
   getAccountPermissions,
   parseJwtExpirySeconds
 } = require('../utils/accountPermissions');
+const { getDriverSubscriptionSummary } = require('../utils/driverAccess');
 
 function normalizePhone(countryCode, mobileNo) {
   const cc = String(countryCode || '+91').trim().startsWith('+')
@@ -48,11 +50,17 @@ function signRegistrationToken({ countryCode, phone }) {
 
 function formatDriverProfile(user, extra = {}) {
   if (!user) return null;
+  const onboardingCompleted = Boolean(
+    user.name && user.dob && user.city && user.state && user.address && user.pincode
+  );
   return {
     id: user.id,
+    driver_id: user.id,
     country_code: user.countryCode,
     mobile_no: user.phone,
+    phone: user.phone,
     full_name: user.name,
+    name: user.name,
     role: user.role,
     dob: user.dob,
     email: user.email || null,
@@ -73,6 +81,7 @@ function formatDriverProfile(user, extra = {}) {
     referral_code: user.referralCode || null,
     verification_status: user.verificationStatus,
     account_status: user.accountStatus,
+    onboarding_completed: onboardingCompleted,
     rejection_reason: user.rejectionReason || null,
     suspended_reason: user.suspendedReason || null,
     reviewed_by: user.reviewedBy || null,
@@ -284,7 +293,10 @@ async function verifyDriverOtp({ country_code, mobile_no, otp }) {
     data: { lastLoginAt: new Date() }
   });
 
-  const roleLabel = await settingsService.getRoleLabel('driver');
+  const [roleLabel, subSummary] = await Promise.all([
+    settingsService.getRoleLabel('driver'),
+    getDriverSubscriptionSummary(updated.id)
+  ]);
 
   return {
     is_new_user: false,
@@ -293,7 +305,11 @@ async function verifyDriverOtp({ country_code, mobile_no, otp }) {
     mobile_verified: true,
     supported_account_statuses: ALL_ACCOUNT_STATUSES,
     driver: {
-      ...formatDriverProfile(updated, { role_label: roleLabel }),
+      ...formatDriverProfile(updated, {
+        role_label: roleLabel,
+        has_active_subscription: subSummary.has_active_subscription,
+        active_subscription: subSummary.subscription
+      }),
       permissions: getAccountPermissions(updated)
     }
   };
@@ -380,6 +396,59 @@ async function registerDriver({ countryCode, phone, body }) {
       }
     });
 
+    let createdVehicle = null;
+    if (body.vehicle_registration_number) {
+      const existingVeh = await tx.vehicle.findUnique({
+        where: { vehicleNumber: body.vehicle_registration_number }
+      });
+      if (existingVeh) {
+        throw new AppError(
+          `Vehicle ${body.vehicle_registration_number} is already registered`,
+          409,
+          null,
+          'VEHICLE_ALREADY_EXISTS'
+        );
+      }
+      const allCats = await tx.vehicleCategory.findMany({ where: { isActive: true } });
+      let catId = body.vehicle_category_id || null;
+      if (!catId && body.vehicle_category) {
+        const needle = body.vehicle_category.trim().toLowerCase().replace(/[_-]+/g, ' ');
+        const matched = allCats.find(
+          (c) => c.name.toLowerCase() === needle || c.name.toLowerCase().includes(needle)
+        );
+        catId = matched?.id || null;
+      }
+      if (!catId && allCats[0]) catId = allCats[0].id;
+      if (catId) {
+        createdVehicle = await tx.vehicle.create({
+          data: {
+            driverId: user.id,
+            vehicleNumber: body.vehicle_registration_number,
+            categoryId: catId,
+            model: body.vehicle_name || null,
+            isActive: true,
+            isAvailable: true
+          }
+        });
+      }
+    }
+
+    let createdBank = null;
+    if (body.bank_account_number && body.ifsc_code) {
+      createdBank = await tx.driverBankAccount.create({
+        data: {
+          driverId: user.id,
+          accountHolderName: body.bank_account_holder_name || body.full_name,
+          accountNumberEncrypted: encrypt(body.bank_account_number),
+          accountLast4: body.bank_account_number.slice(-4),
+          ifsc: body.ifsc_code,
+          upiId: body.upi_id || null,
+          isPrimary: true,
+          status: 'PENDING'
+        }
+      });
+    }
+
     if (body.fcm_token) {
       await tx.deviceToken.upsert({
         where: { fcmToken: body.fcm_token },
@@ -401,17 +470,43 @@ async function registerDriver({ countryCode, phone, body }) {
       }
     });
 
-    return user;
+    return { user, createdVehicle, createdBank };
   });
 
   return {
-    token: signDriverToken(created),
+    token: signDriverToken(created.user),
     token_expires_in_seconds: parseJwtExpirySeconds(env.jwt.expiresIn, 2592000),
     supported_account_statuses: ALL_ACCOUNT_STATUSES,
+    next_action: created.createdVehicle ? 'COMPLETE_KYC_AND_UPLOAD_VEHICLE_DOCS' : 'COMPLETE_KYC_AND_ADD_VEHICLE',
     driver: {
-      ...formatDriverProfile(created, { role_label: roleLabel }),
-      permissions: getAccountPermissions(created)
-    }
+      ...formatDriverProfile(created.user, {
+        role_label: roleLabel,
+        has_active_subscription: false,
+        active_subscription: null
+      }),
+      permissions: getAccountPermissions(created.user)
+    },
+    ...(created.createdVehicle
+      ? {
+          vehicle: {
+            id: created.createdVehicle.id,
+            vehicle_number: created.createdVehicle.vehicleNumber,
+            model: created.createdVehicle.model
+          }
+        }
+      : {}),
+    ...(created.createdBank
+      ? {
+          bank_account: {
+            id: created.createdBank.id,
+            account_masked: maskDocumentNumber('bank', body.bank_account_number),
+            account_last4: created.createdBank.accountLast4,
+            ifsc: created.createdBank.ifsc,
+            upi_id: created.createdBank.upiId || null,
+            status: created.createdBank.status
+          }
+        }
+      : {})
   };
 }
 

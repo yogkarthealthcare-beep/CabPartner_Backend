@@ -9,6 +9,7 @@ const settingsService = require('./settings.service');
 const { calculateSuggestedPricing } = require('./bookingPricing.service');
 const { formatTransaction } = require('./wallet.service');
 const { evaluateChatEligibility } = require('./chat.service');
+const { evaluateDriverMarketplaceAccess } = require('../utils/driverAccess');
 const {
   normalizeTripTypeValue,
   normalizeAcRequiredValue,
@@ -203,8 +204,10 @@ function formatDateYMD(dateValue) {
   return dayjs(dateValue).tz(tz).format('YYYY-MM-DD');
 }
 
-function formatBooking(booking) {
+function formatBooking(booking, options = {}) {
   if (!booking) return null;
+
+  const { redactPrivateDetails = false, lockReason = null } = options;
 
   const selectedVehicles = Array.isArray(booking.selectedVehicles)
     ? booking.selectedVehicles
@@ -212,7 +215,7 @@ function formatBooking(booking) {
       ? [booking.vehicleType]
       : [];
 
-  const linkedTransactions = Array.isArray(booking.walletTransactions)
+  const linkedTransactions = !redactPrivateDetails && Array.isArray(booking.walletTransactions)
     ? booking.walletTransactions.map((tx) => formatTransaction(tx))
     : [];
 
@@ -230,9 +233,10 @@ function formatBooking(booking) {
   return {
     id: booking.id,
     booking_code: booking.bookingCode,
-    cab_partner_name: booking.cabPartnerName,
+    cab_partner_name: redactPrivateDetails ? null : booking.cabPartnerName,
     creator_id: booking.creatorId || booking.adminCreatorId || null,
     creator_type: booking.adminCreatorId ? 'admin' : 'user',
+    creator_role: booking.adminCreatorId ? 'admin' : (booking.creator?.role || 'travelAgent'),
     current_stage: booking.currentStage,
     status: booking.status,
 
@@ -244,10 +248,10 @@ function formatBooking(booking) {
     // Stage 2
     pickup_state: booking.pickupState,
     pickup_city: booking.pickupCity,
-    pickup_address: booking.pickupAddress,
+    pickup_address: redactPrivateDetails ? null : booking.pickupAddress,
     drop_state: booking.dropState,
     drop_city: booking.dropCity,
-    drop_address: booking.dropAddress,
+    drop_address: redactPrivateDetails ? null : booking.dropAddress,
     booking_date: formatDateYMD(booking.pickupDate),
     booking_time: booking.bookingTime,
     return_date: formatDateYMD(booking.returnDate),
@@ -261,7 +265,8 @@ function formatBooking(booking) {
     // Stage 4
     passengers: booking.passengers,
     luggage_count: booking.luggageCount,
-    luggage_notes: booking.luggageDetails,
+    luggage_notes: redactPrivateDetails ? null : booking.luggageDetails,
+    special_requirements: redactPrivateDetails ? null : booking.luggageDetails,
     ac_required: booking.acRequired,
     ac_preference: booking.acRequired ? 'AC' : 'NON_AC',
 
@@ -269,15 +274,17 @@ function formatBooking(booking) {
     total_booking_amount: booking.bookingAmount !== null ? Number(booking.bookingAmount) : null,
     pickup_commission: booking.pickupCommission !== null ? Number(booking.pickupCommission) : null,
     suggested_fare: booking.suggestedFare !== null ? Number(booking.suggestedFare) : null,
-    payment_terms: booking.paymentTerms,
+    payment_terms: redactPrivateDetails ? null : booking.paymentTerms,
 
     // Customer, driver approval, refund & wallet ledger metadata
-    customer_name: booking.customerName,
-    customer_phone: booking.customerPhone,
+    customer_name: redactPrivateDetails ? null : booking.customerName,
+    customer_phone: redactPrivateDetails ? null : booking.customerPhone,
+    private_details_locked: Boolean(redactPrivateDetails),
+    lock_reason: redactPrivateDetails ? lockReason : null,
     assigned_driver_id: booking.assignedDriverId || null,
     assigned_vehicle_id: booking.assignedVehicleId || null,
     driver_approval_status: booking.driverApprovalStatus || 'PENDING',
-    chat_enabled: evaluateChatEligibility(booking).chat_enabled,
+    chat_enabled: redactPrivateDetails ? false : evaluateChatEligibility(booking).chat_enabled,
     arrived_at: booking.arrivedAt || null,
     started_at: booking.startedAt || null,
     completed_at: booking.completedAt || null,
@@ -295,17 +302,19 @@ function formatBooking(booking) {
     cancelled_at: booking.cancelledAt || null,
     refunded_amount: Number(booking.refundedAmount || 0),
     refund_status: booking.refundStatus || null,
-    wallet_summary: {
-      total_paid: Number(totalPaidViaWallet.toFixed(2)),
-      total_refunded: Number(totalRefundedViaWallet.toFixed(2)),
-      net_paid: Number(Math.max(0, totalPaidViaWallet - totalRefundedViaWallet).toFixed(2))
-    },
+    wallet_summary: redactPrivateDetails
+      ? null
+      : {
+          total_paid: Number(totalPaidViaWallet.toFixed(2)),
+          total_refunded: Number(totalRefundedViaWallet.toFixed(2)),
+          net_paid: Number(Math.max(0, totalPaidViaWallet - totalRefundedViaWallet).toFixed(2))
+        },
     wallet_transactions: linkedTransactions,
     cancellation_reason: booking.cancellationReason,
     published_at: booking.publishedAt,
     created_at: booking.createdAt,
     updated_at: booking.updatedAt,
-    ...(booking.assignedDriver ? { assigned_driver: booking.assignedDriver } : {}),
+    ...(!redactPrivateDetails && booking.assignedDriver ? { assigned_driver: booking.assignedDriver } : {}),
     ...(Array.isArray(booking.statusHistory)
       ? {
           timeline: booking.statusHistory.map((h) => ({
@@ -319,8 +328,8 @@ function formatBooking(booking) {
           }))
         }
       : {}),
-    ...(booking.creator ? { creator: booking.creator } : {}),
-    ...(booking.adminCreator ? { admin_creator: booking.adminCreator } : {}),
+    ...(!redactPrivateDetails && booking.creator ? { creator: booking.creator } : {}),
+    ...(!redactPrivateDetails && booking.adminCreator ? { admin_creator: booking.adminCreator } : {}),
     ...(booking.vehicleCategory ? { vehicle_category: booking.vehicleCategory } : {})
   };
 }
@@ -460,6 +469,29 @@ async function createBooking({ body, reqUser, forceDraft = false }) {
     data.adminCreatorId = reqUser.id;
   } else if (reqUser?.id) {
     data.creatorId = reqUser.id;
+    // Duplicate submission guard within 30s for identical pickup/drop/date/time
+    if (data.pickupCity && data.dropCity && data.pickupDate) {
+      const recentCutoff = new Date(Date.now() - 30 * 1000);
+      const dup = await prisma.booking.findFirst({
+        where: {
+          creatorId: reqUser.id,
+          pickupCity: data.pickupCity,
+          dropCity: data.dropCity,
+          pickupDate: data.pickupDate,
+          ...(data.bookingTime ? { bookingTime: data.bookingTime } : {}),
+          status: { notIn: ['CANCELLED', 'cancelled'] },
+          createdAt: { gte: recentCutoff }
+        },
+        include: BOOKING_INCLUDE
+      });
+      if (dup) {
+        return {
+          booking: formatBooking(dup),
+          auto_pricing: pricingEstimate,
+          duplicate_prevented: true
+        };
+      }
+    }
   }
 
   data.bookingCode = generateBookingCode();
@@ -555,6 +587,9 @@ async function publishBooking({ idOrCode, body = {}, reqUser }) {
   if (existing.status === 'CANCELLED' || existing.status === 'cancelled') {
     throw new AppError('Cancelled bookings cannot be published', 400);
   }
+  if (existing.status === 'PUBLISHED' || existing.status === 'CONFIRMED') {
+    return formatBooking(existing);
+  }
 
   const { data } = await buildMutationData(body, existing);
   const merged = { ...existing, ...data };
@@ -638,7 +673,7 @@ function buildBookingFilters(query) {
   return andConditions;
 }
 
-async function listBookings(query) {
+async function listBookings(query, reqUser = null) {
   const { page, limit, cursor, status, sort_by, sort_order } = query;
   const andConditions = buildBookingFilters(query);
 
@@ -648,18 +683,31 @@ async function listBookings(query) {
 
   const where = andConditions.length > 0 ? { AND: andConditions } : {};
 
-  const result = await paginatePrismaQuery({
-    model: prisma.booking,
-    where,
-    include: BOOKING_INCLUDE,
-    orderBy: [{ [sort_by]: sort_order }, { id: sort_order }],
-    page,
-    limit,
-    cursor
+  const [result, driverAccess] = await Promise.all([
+    paginatePrismaQuery({
+      model: prisma.booking,
+      where,
+      include: BOOKING_INCLUDE,
+      orderBy: [{ [sort_by]: sort_order }, { id: sort_order }],
+      page,
+      limit,
+      cursor
+    }),
+    reqUser?.role === 'driver' ? evaluateDriverMarketplaceAccess(reqUser) : Promise.resolve(null)
+  ]);
+
+  const items = result.items.map((b) => {
+    const isParticipant = reqUser && (b.creatorId === reqUser.id || b.assignedDriverId === reqUser.id);
+    const shouldRedact = Boolean(driverAccess && !driverAccess.can_view_private_details && !isParticipant);
+    return formatBooking(b, {
+      redactPrivateDetails: shouldRedact,
+      lockReason: shouldRedact ? driverAccess.reason_message : null
+    });
   });
 
   return {
-    items: result.items.map(formatBooking),
+    items,
+    ...(driverAccess ? { driver_access: driverAccess } : {}),
     pagination: result.pagination
   };
 }
@@ -673,9 +721,7 @@ async function listMyPostedBookings({ reqUser, query }) {
   if (reqUser.tokenType === 'admin') {
     andConditions.push({ adminCreatorId: reqUser.id });
   } else {
-    andConditions.push({
-      OR: [{ creatorId: reqUser.id }, { assignedDriverId: reqUser.id }]
-    });
+    andConditions.push({ creatorId: reqUser.id });
   }
 
   if (activeTab !== 'ALL') {
@@ -701,8 +747,49 @@ async function listMyPostedBookings({ reqUser, query }) {
   };
 }
 
-async function getBookingById(idOrCode) {
+async function listMyAcceptedBookings({ reqUser, query }) {
+  const { page, limit, cursor, status, filter } = query;
+  const activeTab = normalizeMyPostedTab(status || filter);
+
+  const andConditions = buildBookingFilters(query);
+  andConditions.push({ assignedDriverId: reqUser.id });
+
+  if (activeTab !== 'ALL') {
+    andConditions.push({ status: { in: MY_POSTED_STATUS_MAP[activeTab] } });
+  }
+
+  const where = { AND: andConditions };
+  const result = await paginatePrismaQuery({
+    model: prisma.booking,
+    where,
+    include: BOOKING_INCLUDE,
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    page,
+    limit,
+    cursor
+  });
+
+  return {
+    active_filter: activeTab,
+    items: result.items.map((b) => formatBooking(b)),
+    pagination: result.pagination
+  };
+}
+
+async function getBookingById(idOrCode, reqUser = null) {
   const booking = await findBookingOrThrow(idOrCode);
+  if (reqUser?.role === 'driver') {
+    const isParticipant = booking.creatorId === reqUser.id || booking.assignedDriverId === reqUser.id;
+    if (!isParticipant) {
+      const driverAccess = await evaluateDriverMarketplaceAccess(reqUser);
+      if (!driverAccess.can_view_private_details) {
+        return formatBooking(booking, {
+          redactPrivateDetails: true,
+          lockReason: driverAccess.reason_message
+        });
+      }
+    }
+  }
   return formatBooking(booking);
 }
 
@@ -713,6 +800,7 @@ module.exports = {
   publishBooking,
   listBookings,
   listMyPostedBookings,
+  listMyAcceptedBookings,
   getBookingById,
   formatBooking
 };

@@ -17,6 +17,8 @@ const {
   getAccountPermissions,
   parseJwtExpirySeconds
 } = require('../utils/accountPermissions');
+const { getDriverSubscriptionSummary } = require('../utils/driverAccess');
+const { toPublicUrl } = require('../config/uploads');
 
 function signUserToken(user) {
   return jwt.sign(
@@ -208,7 +210,10 @@ async function verifyOtp({ countryCode, phone, otp }) {
   }
 
   const token = signUserToken(user);
-  const roleLabel = await settingsService.getRoleLabel(user.role);
+  const [roleLabel, subSummary] = await Promise.all([
+    settingsService.getRoleLabel(user.role),
+    user.role === 'driver' ? getDriverSubscriptionSummary(user.id) : Promise.resolve(null)
+  ]);
   const permissions = getAccountPermissions(user);
 
   return {
@@ -219,6 +224,17 @@ async function verifyOtp({ countryCode, phone, otp }) {
     supportedAccountStatuses: ALL_ACCOUNT_STATUSES,
     user: {
       ...user,
+      ...(user.role === 'driver' ? { driver_id: user.id } : {}),
+      full_name: user.name,
+      mobile_no: user.phone,
+      country_code: user.countryCode,
+      account_status: user.accountStatus,
+      verification_status: user.verificationStatus,
+      profile_photo_url: user.profilePhoto ? toPublicUrl(user.profilePhoto) : null,
+      ...(subSummary ? {
+        has_active_subscription: subSummary.has_active_subscription,
+        active_subscription: subSummary.subscription
+      } : {}),
       roleLabel,
       permissions
     }
@@ -406,10 +422,36 @@ async function logout({ token, payload }) {
 }
 
 async function getMe(reqUser) {
-  const roleLabel = await settingsService.getRoleLabel(reqUser.role);
+  const [roleLabel, subSummary] = await Promise.all([
+    settingsService.getRoleLabel(reqUser.role),
+    reqUser.role === 'driver' ? getDriverSubscriptionSummary(reqUser.id) : Promise.resolve(null)
+  ]);
   const permissions = reqUser.role === 'admin' ? null : getAccountPermissions(reqUser);
+  const onboardingCompleted = reqUser.role === 'driver'
+    ? Boolean(
+        reqUser.name && reqUser.dob && reqUser.city && reqUser.state && reqUser.address && reqUser.pincode
+      )
+    : undefined;
   return {
     ...reqUser,
+    ...(reqUser.role === 'driver'
+      ? {
+          driver_id: reqUser.id,
+          onboarding_completed: onboardingCompleted,
+          has_active_subscription: subSummary?.has_active_subscription ?? false,
+          active_subscription: subSummary?.subscription ?? null
+        }
+      : {}),
+    ...(reqUser.role !== 'admin'
+      ? {
+          full_name: reqUser.name,
+          mobile_no: reqUser.phone,
+          country_code: reqUser.countryCode,
+          account_status: reqUser.accountStatus,
+          verification_status: reqUser.verificationStatus,
+          profile_photo_url: reqUser.profilePhoto ? toPublicUrl(reqUser.profilePhoto) : null
+        }
+      : {}),
     roleLabel,
     ...(permissions ? { permissions, supportedAccountStatuses: ALL_ACCOUNT_STATUSES } : {})
   };

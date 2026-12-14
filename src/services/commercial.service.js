@@ -7,6 +7,7 @@ const { encrypt } = require('../utils/crypto');
 const { paginatePrismaQuery } = require('../utils/pagination');
 const settingsService = require('./settings.service');
 const notificationService = require('./notification.service');
+const { verifyGatewaySignature, buildMockCheckoutPayload } = require('../utils/paymentCrypto');
 
 function formatPayment(p) {
   return {
@@ -33,14 +34,18 @@ async function createPaymentOrder({ reqUser, body }) {
       where: { idempotencyKey: body.idempotency_key },
     });
     if (existing) {
+      const mockCheckout = existing.provider === 'MOCK'
+        ? buildMockCheckoutPayload({ orderId: existing.gatewayOrderId })
+        : null;
       return {
         ...formatPayment(existing),
         public_checkout_config: {
           gateway: existing.provider,
-          key_id: env.payment.razorpayKeyId || 'mock_key_id',
+          key_id: existing.provider === 'RAZORPAY' ? (env.payment.razorpayKeyId || '') : 'mock_razorpay_key',
           order_id: existing.gatewayOrderId,
           amount_paise: Math.round(Number(existing.amount) * 100),
           currency: existing.currency,
+          ...(mockCheckout || {}),
         },
       };
     }
@@ -104,6 +109,10 @@ async function createPaymentOrder({ reqUser, body }) {
     },
   });
 
+  const mockCheckout = provider === 'MOCK'
+    ? buildMockCheckoutPayload({ orderId: gatewayOrderId })
+    : null;
+
   return {
     ...formatPayment(payment),
     public_checkout_config: {
@@ -117,6 +126,7 @@ async function createPaymentOrder({ reqUser, body }) {
         email: reqUser.email || '',
         contact: `${reqUser.countryCode || '+91'}${reqUser.phone || ''}`,
       },
+      ...(mockCheckout || {}),
     },
   };
 }
@@ -139,25 +149,24 @@ async function verifyPayment({ reqUser, body }) {
     throw new AppError('Not authorized to verify this payment', 403, null, 'FORBIDDEN');
   }
 
-  // Verify HMAC-SHA256 signature when Razorpay is configured
-  if (payment.provider === 'RAZORPAY' || (env.payment.mode === 'razorpay' && env.payment.razorpayKeySecret)) {
-    if (!body.gateway_signature) {
-      throw new AppError('gateway_signature is required for Razorpay verification', 400, null, 'SIGNATURE_REQUIRED');
-    }
-    const expectedSig = crypto
-      .createHmac('sha256', env.payment.razorpayKeySecret)
-      .update(`${body.gateway_order_id}|${body.gateway_payment_id}`)
-      .digest('hex');
-
-    const expectedBuf = Buffer.from(expectedSig, 'utf8');
-    const providedBuf = Buffer.from(String(body.gateway_signature), 'utf8');
-    if (expectedBuf.length !== providedBuf.length || !crypto.timingSafeEqual(expectedBuf, providedBuf)) {
-      await prisma.payment.update({
-        where: { id: payment.id },
-        data: { status: 'failed', failureReason: 'Gateway signature verification failed' },
-      });
-      throw new AppError('Invalid payment signature', 400, null, 'INVALID_PAYMENT_SIGNATURE');
-    }
+  // Enforce server-side HMAC-SHA256 signature verification across both Razorpay and Mock staging gateways
+  const sigCheck = verifyGatewaySignature({
+    orderId: body.gateway_order_id || payment.gatewayOrderId,
+    paymentId: body.gateway_payment_id,
+    signature: body.gateway_signature,
+    provider: payment.provider,
+  });
+  if (!sigCheck.valid) {
+    await prisma.payment.update({
+      where: { id: payment.id },
+      data: { status: 'failed', failureReason: sigCheck.reason },
+    });
+    throw new AppError(
+      sigCheck.reason,
+      400,
+      { requires_payment_verification: true },
+      body.gateway_signature ? 'INVALID_PAYMENT_SIGNATURE' : 'SIGNATURE_REQUIRED'
+    );
   }
 
   const verified = await prisma.$transaction(async (tx) => {
@@ -244,9 +253,20 @@ async function verifyPayment({ reqUser, body }) {
         tx,
       });
     } else if (locked.purpose === 'BOOKING_PAYMENT' && locked.bookingId) {
+      const existingBooking = await tx.booking.findUnique({ where: { id: locked.bookingId } });
+      const confirmableStatuses = ['DRAFT', 'PUBLISHED', 'open', 'chatStarted', 'negotiating', 'mutuallyAgreed', 'DRIVER_APPROVED'];
+      const shouldConfirm = Boolean(
+        existingBooking &&
+          (existingBooking.assignedDriverId || locked.userId) &&
+          confirmableStatuses.includes(existingBooking.status)
+      );
       await tx.booking.update({
         where: { id: locked.bookingId },
-        data: { paymentStatus: 'PAID', paymentMode: payment.provider },
+        data: {
+          paymentStatus: 'PAID',
+          paymentMode: payment.provider,
+          ...(shouldConfirm ? { status: 'CONFIRMED' } : {}),
+        },
       });
 
       await tx.financialAuditLog.create({
@@ -682,19 +702,35 @@ async function getCurrentSubscription(userId) {
   });
 
   if (!active) {
+    const lastSub = await prisma.subscription.findFirst({
+      where: { userId },
+      include: { plan: true },
+      orderBy: { endDate: 'desc' },
+    });
     return {
       has_active_subscription: false,
+      subscription_status: lastSub ? 'EXPIRED' : 'INACTIVE',
+      start_date: lastSub?.startDate || null,
+      expiry_date: lastSub?.endDate || null,
+      remaining_days: 0,
+      remaining_seconds: 0,
+      allowed_actions: ['PURCHASE_SUBSCRIPTION', 'VIEW_PAST_CONFIRMED_TRIPS', 'VIEW_SETTLEMENT_HISTORY'],
       subscription: null,
     };
   }
 
-  const remainingDays = Math.max(
-    0,
-    Math.ceil((new Date(active.endDate).getTime() - Date.now()) / 86400000)
-  );
+  const remainingMs = Math.max(0, new Date(active.endDate).getTime() - Date.now());
+  const remainingDays = Math.max(0, Math.ceil(remainingMs / 86400000));
+  const remainingSeconds = Math.floor(remainingMs / 1000);
 
   return {
     has_active_subscription: true,
+    subscription_status: 'ACTIVE',
+    start_date: active.startDate,
+    expiry_date: active.endDate,
+    remaining_days: remainingDays,
+    remaining_seconds: remainingSeconds,
+    allowed_actions: ['VIEW_PRIVATE_BOOKINGS', 'ACCEPT_BOOKINGS', 'NEGOTIATE', 'CHAT', 'RENEW_SUBSCRIPTION'],
     subscription: {
       id: active.id,
       plan_id: active.planId,
@@ -705,7 +741,9 @@ async function getCurrentSubscription(userId) {
       commission_rate: active.plan.commissionRate !== null ? Number(active.plan.commissionRate) : null,
       start_date: active.startDate,
       end_date: active.endDate,
+      expiry_date: active.endDate,
       remaining_days: remainingDays,
+      remaining_seconds: remainingSeconds,
       status: active.status,
     },
   };
@@ -850,10 +888,258 @@ async function listSubscriptionHistory({ userId, query }) {
   };
 }
 
+async function verifyAndActivateSubscription({ reqUser, body }) {
+  const verifiedPayment = await verifyPayment({
+    reqUser,
+    body: {
+      payment_id: body.payment_id,
+      gateway_order_id: body.gateway_order_id,
+      gateway_payment_id: body.gateway_payment_id,
+      gateway_signature: body.gateway_signature,
+      idempotency_key: body.idempotency_key,
+    },
+  });
+
+  if (verifiedPayment.status !== 'paid' || !verifiedPayment.signature_verified) {
+    throw new AppError('Subscription payment could not be verified', 400, null, 'PAYMENT_NOT_VERIFIED');
+  }
+
+  return purchaseSubscription({
+    reqUser,
+    body: {
+      plan_id: body.plan_id,
+      payment_method: 'GATEWAY',
+      payment_id: verifiedPayment.payment_id,
+      idempotency_key: body.idempotency_key,
+    },
+  });
+}
+
+async function renewSubscription({ reqUser, body }) {
+  const currentActive = await prisma.subscription.findFirst({
+    where: { userId: reqUser.id, status: 'active', endDate: { gt: new Date() } },
+    orderBy: { endDate: 'desc' },
+  });
+  const latestAny = currentActive || (await prisma.subscription.findFirst({
+    where: { userId: reqUser.id },
+    orderBy: { createdAt: 'desc' },
+  }));
+  const targetPlanId = body.plan_id || latestAny?.planId;
+  if (!targetPlanId) {
+    throw new AppError('plan_id is required because no prior subscription was found', 400, null, 'PLAN_ID_REQUIRED');
+  }
+
+  const plan = await prisma.subscriptionPlan.findUnique({ where: { id: targetPlanId } });
+  if (!plan || !plan.isActive) {
+    throw new AppError('Subscription plan not found or inactive', 404, null, 'PLAN_NOT_FOUND');
+  }
+
+  const activated = await purchaseSubscription({
+    reqUser,
+    body: {
+      plan_id: targetPlanId,
+      payment_method: body.payment_method || 'WALLET',
+      payment_id: body.payment_id,
+      idempotency_key: body.idempotency_key,
+    },
+  });
+
+  // If there was remaining validity on currentActive, carry forward the remaining time
+  if (currentActive && new Date(currentActive.endDate) > new Date()) {
+    const remainingMs = new Date(currentActive.endDate).getTime() - Date.now();
+    const extendedEnd = new Date(new Date(activated.end_date).getTime() + remainingMs);
+    const updated = await prisma.subscription.update({
+      where: { id: activated.id },
+      data: { endDate: extendedEnd },
+    });
+    activated.end_date = updated.endDate;
+  }
+
+  return {
+    ...activated,
+    renewed: true,
+    subscription_status: 'ACTIVE',
+  };
+}
+
+async function handlePaymentWebhook({ rawBody, signature, payload }) {
+  if (env.payment.mode === 'razorpay' && env.payment.razorpayWebhookSecret) {
+    if (!signature) {
+      throw new AppError('Missing x-razorpay-signature header', 400, null, 'SIGNATURE_REQUIRED');
+    }
+    const expected = crypto
+      .createHmac('sha256', env.payment.razorpayWebhookSecret)
+      .update(typeof rawBody === 'string' ? rawBody : JSON.stringify(payload || {}))
+      .digest('hex');
+    const a = Buffer.from(expected, 'utf8');
+    const b = Buffer.from(String(signature), 'utf8');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      throw new AppError('Invalid webhook signature', 400, null, 'INVALID_WEBHOOK_SIGNATURE');
+    }
+  }
+
+  const event = payload?.event || '';
+  const paymentEntity = payload?.payload?.payment?.entity || {};
+  const orderId = paymentEntity.order_id || payload?.gateway_order_id;
+  const gatewayPaymentId = paymentEntity.id || payload?.gateway_payment_id;
+
+  if (!orderId) {
+    return { processed: false, event };
+  }
+
+  const payment = await prisma.payment.findUnique({ where: { gatewayOrderId: orderId } });
+  if (!payment) {
+    return { processed: false, event, order_id: orderId };
+  }
+
+  if (event === 'payment.failed') {
+    await prisma.payment.update({
+      where: { id: payment.id },
+      data: {
+        status: 'failed',
+        failureReason: paymentEntity.error_description || 'Gateway payment failed',
+      },
+    });
+    return { processed: true, payment_id: payment.id, status: 'failed' };
+  }
+
+  if (event === 'payment.captured' || event === 'order.paid') {
+    if (payment.status !== 'paid' && gatewayPaymentId) {
+      const sig = crypto
+        .createHmac('sha256', env.payment.razorpayKeySecret || env.jwt.secret)
+        .update(`${orderId}|${gatewayPaymentId}`)
+        .digest('hex');
+      await verifyPayment({
+        reqUser: null,
+        body: {
+          payment_id: payment.id,
+          gateway_order_id: orderId,
+          gateway_payment_id: gatewayPaymentId,
+          gateway_signature: sig,
+        },
+      });
+    }
+    return { processed: true, payment_id: payment.id, status: 'paid' };
+  }
+
+  return { processed: true, event, payment_id: payment.id };
+}
+
+async function refundPayment({ reqUser, paymentId, body }) {
+  const payment = await prisma.payment.findUnique({
+    where: { id: paymentId },
+    include: { booking: true },
+  });
+  if (!payment) {
+    throw new AppError('Payment not found', 404, null, 'PAYMENT_NOT_FOUND');
+  }
+  if (reqUser.role !== 'admin' && payment.userId !== reqUser.id && payment.booking?.creatorId !== reqUser.id) {
+    throw new AppError('Not authorized to refund this payment', 403, null, 'FORBIDDEN');
+  }
+  if (payment.status !== 'paid') {
+    throw new AppError(`Cannot refund payment in ${payment.status} state`, 400, null, 'PAYMENT_NOT_PAID');
+  }
+
+  const refundAmount = Number(body.amount ?? payment.amount);
+  if (refundAmount <= 0 || refundAmount > Number(payment.amount)) {
+    throw new AppError('Invalid refund amount', 400, null, 'INVALID_REFUND_AMOUNT');
+  }
+
+  const refunded = await prisma.$transaction(async (tx) => {
+    const updatedPayment = await tx.payment.update({
+      where: { id: payment.id },
+      data: {
+        status: 'refunded',
+        failureReason: body.reason,
+      },
+    });
+
+    if (payment.userId) {
+      let wallet = await tx.wallet.findUnique({ where: { userId: payment.userId } });
+      if (!wallet) {
+        wallet = await tx.wallet.create({
+          data: { userId: payment.userId, balance: 0, currency: 'INR', status: 'ACTIVE' },
+        });
+      }
+      const wRows = await tx.$queryRawUnsafe(`SELECT id, balance FROM wallets WHERE id = $1 FOR UPDATE`, wallet.id);
+      const balanceBefore = Number(wRows[0].balance || 0);
+      const balanceAfter = Number((balanceBefore + refundAmount).toFixed(2));
+      await tx.wallet.update({ where: { id: wallet.id }, data: { balance: balanceAfter } });
+
+      await tx.walletTransaction.create({
+        data: {
+          transactionId: `TXN-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+          walletId: wallet.id,
+          userId: payment.userId,
+          bookingId: payment.bookingId,
+          type: 'CREDIT',
+          category: 'BOOKING_REFUND',
+          amount: refundAmount,
+          balanceBefore,
+          balanceAfter,
+          counterpartyName: payment.booking?.bookingCode || 'Payment Refund',
+          paymentMethod: 'WALLET',
+          idempotencyKey: `refund_${payment.id}`,
+          status: 'SUCCESS',
+          description: `Refund: ${body.reason}`,
+        },
+      });
+
+      await tx.financialAuditLog.create({
+        data: {
+          userId: payment.userId,
+          bookingId: payment.bookingId,
+          paymentId: payment.id,
+          action: 'PAYMENT_REFUNDED',
+          amount: refundAmount,
+          currency: 'INR',
+          balanceBefore,
+          balanceAfter,
+          referenceId: payment.gatewayPaymentId || payment.id,
+          idempotencyKey: `audit_refund_${payment.id}`,
+        },
+      });
+    }
+
+    if (payment.bookingId) {
+      await tx.booking.update({
+        where: { id: payment.bookingId },
+        data: {
+          refundedAmount: refundAmount,
+          refundStatus: 'PROCESSED',
+          paymentStatus: 'REFUNDED',
+        },
+      });
+    }
+
+    return updatedPayment;
+  });
+
+  if (payment.userId) {
+    await notificationService.createAndDispatchNotification({
+      userId: payment.userId,
+      type: 'REFUND_PROCESSED',
+      title: 'Refund Credited',
+      body: `INR ${refundAmount.toFixed(2)} refunded to your wallet. Reason: ${body.reason}`,
+      referenceId: payment.bookingId || payment.id,
+    });
+  }
+
+  return {
+    payment_id: refunded.id,
+    booking_id: refunded.bookingId,
+    refunded_amount: refundAmount,
+    status: refunded.status,
+    refund_status: 'PROCESSED',
+  };
+}
+
 module.exports = {
   createPaymentOrder,
   verifyPayment,
   getPaymentStatus,
+  handlePaymentWebhook,
+  refundPayment,
   listDriverEarnings,
   listBankAccounts,
   addAndVerifyBankAccount,
@@ -863,5 +1149,7 @@ module.exports = {
   listSubscriptionPlans,
   getCurrentSubscription,
   purchaseSubscription,
+  verifyAndActivateSubscription,
+  renewSubscription,
   listSubscriptionHistory,
 };

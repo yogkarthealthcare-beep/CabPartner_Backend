@@ -123,6 +123,54 @@ const purchaseSubscription = asyncHandler(async (req, res) => {
   });
 });
 
+const verifySubscription = asyncHandler(async (req, res) => {
+  const data = await commercialService.verifyAndActivateSubscription({
+    reqUser: req.user,
+    body: req.body,
+  });
+  return sendSuccess(res, {
+    statusCode: 200,
+    message: 'Subscription payment verified and activated',
+    data,
+  });
+});
+
+const renewSubscription = asyncHandler(async (req, res) => {
+  const data = await commercialService.renewSubscription({
+    reqUser: req.user,
+    body: req.body,
+  });
+  return sendSuccess(res, {
+    statusCode: 200,
+    message: 'Subscription renewed successfully',
+    data,
+  });
+});
+
+const paymentWebhook = asyncHandler(async (req, res) => {
+  const data = await commercialService.handlePaymentWebhook({
+    rawBody: req.rawBody,
+    signature: req.headers['x-razorpay-signature'],
+    payload: req.body,
+  });
+  return sendSuccess(res, {
+    message: 'Webhook processed',
+    data,
+  });
+});
+
+const refundPayment = asyncHandler(async (req, res) => {
+  const data = await commercialService.refundPayment({
+    reqUser: req.user,
+    paymentId: req.params.paymentId,
+    body: req.body,
+  });
+  return sendSuccess(res, {
+    message: 'Payment refunded successfully',
+    data,
+  });
+});
+
 const listSubscriptionHistory = asyncHandler(async (req, res) => {
   const data = await commercialService.listSubscriptionHistory({
     userId: req.user.id,
@@ -138,6 +186,8 @@ module.exports = {
   createOrder,
   verifyPayment,
   getPaymentStatus,
+  paymentWebhook,
+  refundPayment,
   listDriverEarnings,
   listBankAccounts,
   addBankAccount,
@@ -147,5 +197,7 @@ module.exports = {
   listPlans,
   getCurrentSubscription,
   purchaseSubscription,
+  verifySubscription,
+  renewSubscription,
   listSubscriptionHistory,
 };

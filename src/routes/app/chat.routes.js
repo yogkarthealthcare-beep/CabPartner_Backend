@@ -15,7 +15,10 @@ router.get(
 );
 
 router.get('/conversations', chatController.listConversations);
+router.get('/unread-count', chatController.getUnreadCount);
 
 router.patch('/conversations/:conversationId/read', chatController.markConversationRead);
+router.post('/conversations/:conversationId/report', chatController.reportConversation);
+router.post('/conversations/:conversationId/block', chatController.blockConversation);
 
 module.exports = router;

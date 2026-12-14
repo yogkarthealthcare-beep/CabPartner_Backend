@@ -1,6 +1,7 @@
 const express = require('express');
 const driverController = require('../../controllers/driver.controller');
 const bookingLifecycleController = require('../../controllers/bookingLifecycle.controller');
+const marketplaceExtrasController = require('../../controllers/marketplaceExtras.controller');
 const vehicleController = require('../../controllers/vehicle.controller');
 const dashboardController = require('../../controllers/dashboard.controller');
 const commercialController = require('../../controllers/commercial.controller');
@@ -36,6 +37,7 @@ const {
 const router = express.Router();
 const profilePhotoUpload = createSafeUploader({ subdir: 'profiles', allowPdf: false, maxFiles: 1 });
 const vehicleDocUpload = createSafeUploader({ subdir: 'vehicle-docs', allowPdf: true, maxFiles: 1 });
+const vehiclePhotoUpload = createSafeUploader({ subdir: 'vehicles', allowPdf: false, maxFiles: 1 });
 
 // Driver Auth
 router.post(
@@ -94,6 +96,12 @@ router.get(
   bookingLifecycleController.listDriverTrips
 );
 
+router.get(
+  '/booking-links',
+  ...driverAuth,
+  marketplaceExtrasController.listDriverBookingLinks
+);
+
 router.put(
   '/availability',
   ...driverAuth,
@@ -114,6 +122,8 @@ router.put(
   validate({ body: deviceTokenSchema }),
   driverController.updateDeviceToken
 );
+
+router.delete('/device-token', ...driverAuth, driverController.removeDeviceToken);
 
 router.post(
   '/change-mobile',
@@ -175,7 +185,22 @@ router.post(
   vehicleController.uploadVehicleDocument
 );
 
+router.post(
+  '/vehicles/:vehicleId/photos',
+  ...driverAuth,
+  vehiclePhotoUpload.single('file'),
+  validate({ params: vehicleIdParamSchema, body: vehicleDocumentUploadSchema }),
+  vehicleController.uploadVehicleDocument
+);
+
 router.patch(
+  '/vehicles/:vehicleId/availability',
+  ...driverAuth,
+  validate({ params: vehicleIdParamSchema, body: vehicleAvailabilitySchema }),
+  vehicleController.updateVehicleAvailability
+);
+
+router.put(
   '/vehicles/:vehicleId/availability',
   ...driverAuth,
   validate({ params: vehicleIdParamSchema, body: vehicleAvailabilitySchema }),

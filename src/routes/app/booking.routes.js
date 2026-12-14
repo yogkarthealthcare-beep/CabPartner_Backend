@@ -4,6 +4,7 @@ const bookingLifecycleController = require('../../controllers/bookingLifecycle.c
 const commercialController = require('../../controllers/commercial.controller');
 const chatController = require('../../controllers/chat.controller');
 const marketplaceExtrasController = require('../../controllers/marketplaceExtras.controller');
+const disputeController = require('../../controllers/dispute.controller');
 const validate = require('../../middlewares/validate');
 const { authenticate, authorizeRoles } = require('../../middlewares/auth');
 const {
@@ -32,7 +33,9 @@ const {
 } = require('../../validators/chat.validator');
 const {
   createNegotiationSchema,
+  respondNegotiationSchema,
   upsertAgreementSchema,
+  rejectAgreementSchema,
   rateBookingSchema,
   paginationQuerySchema,
   createBookingPaymentLinkSchema
@@ -64,10 +67,21 @@ router.get(
 );
 
 router.get(
+  '/my-accepted',
+  validate({ query: myPostedBookingsQuerySchema }),
+  bookingController.getMyAcceptedBookings
+);
+
+router.get(
   '/saved',
   authorizeRoles('driver', 'admin'),
   validate({ query: paginationQuerySchema }),
   marketplaceExtrasController.listSavedBookings
+);
+
+router.get(
+  '/shared/:token',
+  marketplaceExtrasController.getSharedBookingByToken
 );
 
 router.post(
@@ -115,6 +129,12 @@ router.patch(
 );
 
 // Booking-linked cab driver chat & quick replies
+router.post(
+  '/:bookingId/chat/request',
+  validate({ params: chatBookingIdParamSchema }),
+  chatController.requestBookingChat
+);
+
 router.get(
   '/:bookingId/chat/options',
   validate({ params: chatBookingIdParamSchema }),
@@ -235,6 +255,12 @@ router.post(
   marketplaceExtrasController.createNegotiation
 );
 
+router.post(
+  '/:bookingId/negotiations/:negotiationId/respond',
+  validate({ params: lifecycleBookingIdParamSchema, body: respondNegotiationSchema }),
+  marketplaceExtrasController.respondNegotiation
+);
+
 router.get(
   '/:bookingId/agreement',
   validate({ params: lifecycleBookingIdParamSchema }),
@@ -253,6 +279,12 @@ router.post(
   marketplaceExtrasController.upsertAgreement
 );
 
+router.post(
+  '/:bookingId/agreement/reject',
+  validate({ params: lifecycleBookingIdParamSchema, body: rejectAgreementSchema }),
+  marketplaceExtrasController.rejectAgreement
+);
+
 // Post-trip Rating
 router.post(
   '/:bookingId/rate',
@@ -260,12 +292,45 @@ router.post(
   marketplaceExtrasController.rateBooking
 );
 
-// Booking Payment Link
+// Booking Payment Link (also aliased at /:bookingId/links)
 router.post(
   '/:bookingId/payment-link',
   authorizeRoles('travelAgent', 'admin'),
   validate({ params: lifecycleBookingIdParamSchema, body: createBookingPaymentLinkSchema }),
   marketplaceExtrasController.createBookingPaymentLink
+);
+
+router.post(
+  '/:bookingId/links',
+  authorizeRoles('travelAgent', 'admin'),
+  validate({ params: lifecycleBookingIdParamSchema, body: createBookingPaymentLinkSchema }),
+  marketplaceExtrasController.createBookingPaymentLink
+);
+
+router.post(
+  '/:bookingId/share-link',
+  authorizeRoles('travelAgent', 'admin'),
+  validate({ params: lifecycleBookingIdParamSchema, body: createBookingPaymentLinkSchema }),
+  marketplaceExtrasController.createBookingPaymentLink
+);
+
+router.delete(
+  '/:bookingId/share-link',
+  authorizeRoles('travelAgent', 'admin'),
+  validate({ params: lifecycleBookingIdParamSchema }),
+  marketplaceExtrasController.deleteBookingShareLink
+);
+
+// Disputes
+router.post(
+  '/:bookingId/dispute',
+  validate({ params: lifecycleBookingIdParamSchema }),
+  disputeController.raiseDispute
+);
+router.get(
+  '/:bookingId/dispute',
+  validate({ params: lifecycleBookingIdParamSchema }),
+  disputeController.listBookingDisputes
 );
 
 module.exports = router;

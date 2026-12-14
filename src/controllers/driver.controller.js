@@ -103,6 +103,17 @@ const updateDeviceToken = asyncHandler(async (req, res) => {
   });
 });
 
+const removeDeviceToken = asyncHandler(async (req, res) => {
+  const result = await driverProfileService.removeDeviceToken(
+    req.user.id,
+    req.body?.fcm_token || req.query?.fcm_token || null
+  );
+  return sendSuccess(res, {
+    message: 'Device token removed successfully',
+    data: result
+  });
+});
+
 const deleteAccount = asyncHandler(async (req, res) => {
   const result = await driverProfileService.deleteDriverAccount({
     driverId: req.user.id,
@@ -138,6 +149,7 @@ module.exports = {
   updateAvailability,
   updateLocation,
   updateDeviceToken,
+  removeDeviceToken,
   deleteAccount,
   changeMobile
 };

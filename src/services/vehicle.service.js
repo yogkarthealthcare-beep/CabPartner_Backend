@@ -1,8 +1,10 @@
+const fs = require('fs');
+const path = require('path');
 const prisma = require('../config/database');
 const env = require('../config/env');
 const AppError = require('../utils/AppError');
 const { paginatePrismaQuery } = require('../utils/pagination');
-const { toPublicUrl, verifyUploadedFileMagicBytes } = require('../config/uploads');
+const { toPublicUrl, verifyUploadedFileMagicBytes, getUploadSubdirPath } = require('../config/uploads');
 const { encrypt, maskDocumentNumber } = require('../utils/crypto');
 const { parseBookingDateInput } = require('../validators/booking.validator');
 
@@ -51,6 +53,7 @@ function formatVehicle(v) {
     rc_verified: Boolean(v.rcVerified),
     rc_status: v.rcStatus,
     is_verified: Boolean(v.isVerified),
+    verification_status: v.isVerified ? 'VERIFIED' : v.rejectionReason ? 'REJECTED' : v.rcStatus,
     is_active: Boolean(v.isActive),
     is_available: Boolean(v.isAvailable),
     verified_at: v.verifiedAt || null,
@@ -83,12 +86,12 @@ function formatVehicle(v) {
 }
 
 async function listDriverVehicles({ driverId, query }) {
-  const where = { driverId };
+  const where = {
+    driverId,
+    isActive: typeof query.is_active === 'boolean' ? query.is_active : true,
+  };
   if (typeof query.is_available === 'boolean') {
     where.isAvailable = query.is_available;
-  }
-  if (typeof query.is_active === 'boolean') {
-    where.isActive = query.is_active;
   }
 
   const paginated = await paginatePrismaQuery({
@@ -236,7 +239,19 @@ async function deleteDriverVehicle({ driverId, vehicleId }) {
   const activeBooking = await prisma.booking.findFirst({
     where: {
       assignedVehicleId: existing.id,
-      status: { in: ['DRIVER_APPROVED', 'CONFIRMED', 'ARRIVED', 'STARTED', 'confirmed', 'started'] },
+      status: {
+        in: [
+          'DRIVER_APPROVED',
+          'LINK_SENT',
+          'PAYMENT_PENDING',
+          'CONFIRMED',
+          'ARRIVED',
+          'STARTED',
+          'TRIP_STARTED',
+          'confirmed',
+          'started',
+        ],
+      },
     },
     select: { id: true, bookingCode: true, status: true },
   });
@@ -273,8 +288,16 @@ async function uploadVehicleDocumentOrPhoto({ driverId, vehicleId, body, file })
   if (file) {
     const isPhotoOnly = Boolean(body.photo_type && !body.doc_type);
     verifyUploadedFileMagicBytes(file.path, { allowPdf: !isPhotoOnly });
-    const subdir = isPhotoOnly ? 'vehicles' : 'vehicle-docs';
-    resolvedUrl = `/${env.uploadRelativeDir}/${subdir}/${file.filename}`;
+    if (isPhotoOnly) {
+      const vehiclesDir = getUploadSubdirPath('vehicles');
+      const targetPath = path.join(vehiclesDir, file.filename);
+      if (file.path !== targetPath && fs.existsSync(file.path)) {
+        fs.renameSync(file.path, targetPath);
+      }
+      resolvedUrl = `/${env.uploadRelativeDir}/vehicles/${file.filename}`;
+    } else {
+      resolvedUrl = `/${env.uploadRelativeDir}/vehicle-docs/${file.filename}`;
+    }
   }
 
   if (!resolvedUrl) {

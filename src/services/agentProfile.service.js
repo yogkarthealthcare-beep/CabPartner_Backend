@@ -7,6 +7,7 @@ const AppError = require('../utils/AppError');
 const { sha256 } = require('../utils/crypto');
 const { toPublicUrl, verifyUploadedFileMagicBytes } = require('../config/uploads');
 const { ALL_ACCOUNT_STATUSES, getAccountPermissions } = require('../utils/accountPermissions');
+const { formatBooking } = require('./booking.service');
 const settingsService = require('./settings.service');
 
 async function formatAgentProfile(user) {
@@ -258,6 +259,97 @@ async function registerAgentDeviceToken({ userId, body }) {
   };
 }
 
+async function removeAgentDeviceToken({ userId, fcmToken = null }) {
+  await prisma.$transaction(async (tx) => {
+    await tx.deviceToken.updateMany({
+      where: { userId, ...(fcmToken ? { fcmToken } : {}) },
+      data: { isActive: false },
+    });
+    if (!fcmToken) {
+      await tx.user.update({ where: { id: userId }, data: { fcmToken: null } });
+    }
+  });
+  return { user_id: userId, removed: true };
+}
+
+async function getCreatorCommissionLedger({ userId, query = {} }) {
+  const page = Math.max(1, parseInt(query.page, 10) || 1);
+  const limit = Math.min(100, Math.max(1, parseInt(query.limit, 10) || 20));
+  const skip = (page - 1) * limit;
+
+  const where = {
+    booking: { creatorId: userId },
+    ...(query.settlement_status ? { settlementStatus: String(query.settlement_status).toUpperCase() } : {}),
+  };
+
+  const [rows, total, agg] = await Promise.all([
+    prisma.driverEarning.findMany({
+      where,
+      include: {
+        driver: { select: { id: true, name: true, phone: true } },
+        booking: {
+          select: {
+            id: true,
+            bookingCode: true,
+            pickupCity: true,
+            dropCity: true,
+            status: true,
+            paymentStatus: true,
+            completedAt: true,
+          },
+        },
+      },
+      orderBy: [{ createdAt: 'desc' }],
+      skip,
+      take: limit,
+    }),
+    prisma.driverEarning.count({ where }),
+    prisma.driverEarning.aggregate({
+      where: { booking: { creatorId: userId } },
+      _sum: { grossAmount: true, commissionDeducted: true, netEarning: true },
+    }),
+  ]);
+
+  const platformSharePct = Number(settingsService.getCachedSetting('platform_share_percent', '100')) || 100;
+  const creatorSharePct = Math.max(0, 100 - platformSharePct);
+
+  return {
+    summary: {
+      total_gross: Number(agg._sum.grossAmount || 0),
+      total_commission: Number(agg._sum.commissionDeducted || 0),
+      platform_share_percent: platformSharePct,
+      creator_share_percent: creatorSharePct,
+      estimated_creator_share: Number(((Number(agg._sum.commissionDeducted || 0) * creatorSharePct) / 100).toFixed(2)),
+    },
+    items: rows.map((r) => {
+      const totalComm = Number(r.commissionDeducted || 0);
+      const platformFee = Number(((totalComm * platformSharePct) / 100).toFixed(2));
+      const creatorEarning = Number((totalComm - platformFee).toFixed(2));
+      return {
+        earning_id: r.id,
+        booking_id: r.bookingId,
+        booking_code: r.booking?.bookingCode || null,
+        route: r.booking ? `${r.booking.pickupCity || ''} -> ${r.booking.dropCity || ''}` : null,
+        driver: r.driver || null,
+        gross_amount: Number(r.grossAmount),
+        total_commission: totalComm,
+        platform_fee: platformFee,
+        creator_earning: creatorEarning,
+        settlement_status: r.settlementStatus,
+        commission_settled_at: r.commissionSettledAt || null,
+        settlement_ref: r.settlementRef || null,
+        created_at: r.createdAt,
+      };
+    }),
+    pagination: {
+      page,
+      limit,
+      total,
+      totalPages: Math.ceil(total / limit) || 1,
+    },
+  };
+}
+
 module.exports = {
   formatAgentProfile,
   getAgentProfile,
@@ -266,4 +358,6 @@ module.exports = {
   changeMobileNumber,
   deleteAgentAccount,
   registerAgentDeviceToken,
+  removeAgentDeviceToken,
+  getCreatorCommissionLedger,
 };
