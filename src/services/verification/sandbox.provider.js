@@ -332,8 +332,9 @@ async function aadhaarVerify({ mode = 'OTP', referenceId, otp, sessionId, aadhaa
     const statusRes = await sandboxRequest('GET', `/kyc/digilocker/sessions/${sessionId}/status`);
     const statusData = statusRes.data?.data || statusRes.data || {};
     const sessStatus = String(statusData.status || '').toLowerCase();
+    const isSucceeded = ['succeeded', 'success', 'completed', 'authenticated', 'verified'].includes(sessStatus);
 
-    if (sessStatus !== 'succeeded' && sessStatus !== 'completed' && sessStatus !== 'authenticated') {
+    if (!isSucceeded) {
       return {
         providerName: 'SANDBOX',
         providerRefId: sessionId,

@@ -3,8 +3,24 @@ const env = require('../../config/env');
 const httpClient = require('../../utils/httpClient');
 const AppError = require('../../utils/AppError');
 
+function isPlaceholder(val) {
+  const s = String(val || '').trim().toLowerCase();
+  return (
+    !s ||
+    s.length < 6 ||
+    s.startsWith('your-') ||
+    s.includes('placeholder') ||
+    s.includes('changeme') ||
+    s === 'test' ||
+    s === 'none'
+  );
+}
+
 function isConfigured() {
-  return Boolean(env.kyc.digilockerClientId && env.kyc.digilockerClientSecret);
+  return (
+    !isPlaceholder(env.kyc.digilockerClientId) &&
+    !isPlaceholder(env.kyc.digilockerClientSecret)
+  );
 }
 
 function getAuthorizeBaseUrl() {

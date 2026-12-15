@@ -419,10 +419,23 @@ const replaceDocument = asyncHandler(async (req, res) => {
 
 const digiLockerCallback = async (req, res) => {
   try {
+    const code = req.query.code ? String(req.query.code) : null;
+    const state = req.query.state ? String(req.query.state) : null;
+    const sessionId = req.query.session_id ? String(req.query.session_id) : null;
+
+    if (!code && !state && !sessionId) {
+      return res
+        .status(200)
+        .type('html')
+        .send(
+          '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>DigiLocker Returned</title></head><body style="font-family:sans-serif;max-width:480px;margin:48px auto;padding:20px;text-align:center;"><h2>DigiLocker Consent Completed</h2><p>Please return to the Cab Partner app and tap <b>Check Verification Status</b>.</p></body></html>'
+        );
+    }
+
     const data = await kycVerificationService.handleDigiLockerCallback({
-      code: req.query.code ? String(req.query.code) : null,
-      state: req.query.state ? String(req.query.state) : null,
-      sessionId: req.query.session_id ? String(req.query.session_id) : null,
+      code,
+      state,
+      sessionId,
     });
     const ok = data?.status === 'VERIFIED';
     const title = ok ? 'DigiLocker Verification Successful' : `DigiLocker Status: ${data?.status || 'PENDING'}`;

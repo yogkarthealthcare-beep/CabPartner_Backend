@@ -449,13 +449,17 @@ test('Compliance docs in SANDBOX mode queue PENDING instead of throwing 502', as
   }
 });
 
-test('DigiLocker OAuth provider generates PKCE authorize URL when configured', () => {
+test('DigiLocker OAuth provider ignores placeholder values and generates PKCE URL only when real credentials exist', () => {
   const prevId = env.kyc.digilockerClientId;
   const prevSecret = env.kyc.digilockerClientSecret;
   try {
+    env.kyc.digilockerClientId = 'your-digilocker-client-id';
+    env.kyc.digilockerClientSecret = 'your-digilocker-client-secret';
+    const dlk = require('../src/services/verification/digilocker.provider');
+    assert.equal(dlk.isConfigured(), false);
+
     env.kyc.digilockerClientId = 'dlk-client-123';
     env.kyc.digilockerClientSecret = 'dlk-secret-456';
-    const dlk = require('../src/services/verification/digilocker.provider');
     assert.equal(dlk.isConfigured(), true);
     const sess = dlk.createAuthSession({
       state: 'DLK-TEST-1',

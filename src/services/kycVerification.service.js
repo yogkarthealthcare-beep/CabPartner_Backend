@@ -194,8 +194,11 @@ async function initAadhaar({ reqUser, body }) {
   const maskedRef = body.aadhaar_number ? maskAadhaar(body.aadhaar_number) : 'DIGILOCKER-SESSION';
 
   const provider = getKycProvider('KYC');
+  const preferDirectDigiLocker =
+    String(process.env.DIGILOCKER_DIRECT_OAUTH || 'false').toLowerCase() === 'true' ||
+    (env.kyc.providerMode !== 'SANDBOX' && !env.kyc.sandbox.apiKey);
   let initRes;
-  if (mode === 'DIGILOCKER' && digilockerProvider.isConfigured()) {
+  if (mode === 'DIGILOCKER' && preferDirectDigiLocker && digilockerProvider.isConfigured()) {
     const state = `DLK-${crypto.randomUUID()}`;
     initRes = digilockerProvider.createAuthSession({
       state,
