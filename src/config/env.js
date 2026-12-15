@@ -56,7 +56,12 @@ const env = {
     ).toUpperCase(),
     provider: (process.env.KYC_PROVIDER || 'sandbox').toLowerCase(),
     sandbox: {
-      baseUrl: (process.env.SANDBOX_BASE_URL || 'https://api.sandbox.co.in').replace(/\/+$/, ''),
+      baseUrl: (
+        process.env.SANDBOX_BASE_URL ||
+        ((process.env.SANDBOX_API_KEY || '').startsWith('key_test_')
+          ? 'https://test-api.sandbox.co.in'
+          : 'https://api.sandbox.co.in')
+      ).replace(/\/+$/, ''),
       apiKey: process.env.SANDBOX_API_KEY || '',
       apiSecret: process.env.SANDBOX_API_SECRET || '',
       apiVersion: process.env.SANDBOX_API_VERSION || '1.0.0',
@@ -67,7 +72,7 @@ const env = {
     surepassBaseUrl: process.env.SUREPASS_BASE_URL || '',
     surepassApiToken: process.env.SUREPASS_API_TOKEN || '',
     webhookSecret: process.env.KYC_WEBHOOK_SECRET || '',
-    digilockerBaseUrl: process.env.DIGILOCKER_BASE_URL || '',
+    digilockerBaseUrl: (process.env.DIGILOCKER_BASE_URL || 'https://api.digitallocker.gov.in').replace(/\/+$/, ''),
     digilockerClientId: process.env.DIGILOCKER_CLIENT_ID || '',
     digilockerClientSecret: process.env.DIGILOCKER_CLIENT_SECRET || ''
   },

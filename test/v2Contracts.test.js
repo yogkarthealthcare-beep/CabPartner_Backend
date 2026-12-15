@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const env = require('../src/config/env');
 const prisma = require('../src/config/database');
 const { computeGatewaySignature, verifyGatewaySignature, buildMockCheckoutPayload } = require('../src/utils/paymentCrypto');
 const { evaluateDriverMarketplaceAccess } = require('../src/utils/driverAccess');
@@ -412,4 +413,61 @@ test('parseUserDate accepts both DD-MM-YYYY and ISO YYYY-MM-DD date formats', ()
   assert.equal(dt1.getTime(), dt2.getTime());
 
   assert.throws(() => parseUserDate('not-a-date', 'date'), (err) => err.statusCode === 400);
+});
+
+test('Compliance docs in SANDBOX mode queue PENDING instead of throwing 502', async () => {
+  const origVehFind = prisma.vehicle.findFirst;
+  const origVehFindUnique = prisma.vehicle.findUnique;
+  const origDocUpsert = prisma.vehicleDocument.upsert;
+  const origAuditCreate = prisma.verificationLog.create;
+  const prevMode = env.kyc.vehicleRcProvider;
+  try {
+    env.kyc.vehicleRcProvider = 'SANDBOX';
+    prisma.vehicle.findFirst = async () => ({ id: 'veh-comp-1', driverId: 'drv-1', vehicleNumber: 'UP78GQ3986' });
+    prisma.vehicle.findUnique = async () => ({ id: 'veh-comp-1', driverId: 'drv-1', vehicleNumber: 'UP78GQ3986' });
+    let savedStatus = null;
+    prisma.vehicleDocument.upsert = async ({ create }) => {
+      savedStatus = create.status;
+      return create;
+    };
+    prisma.verificationLog.create = async () => ({});
+
+    const out = await require('../src/services/kycVerification.service').verifyVehicleComplianceDoc({
+      reqUser: { id: 'drv-1', role: 'driver' },
+      docType: 'INSURANCE',
+      body: { vehicle_number: 'UP78GQ3986', policy_number: 'POL998877' },
+    });
+    assert.equal(out.status, 'PENDING');
+    assert.equal(out.is_valid, false);
+    assert.equal(savedStatus, 'PENDING');
+  } finally {
+    env.kyc.vehicleRcProvider = prevMode;
+    prisma.vehicle.findFirst = origVehFind;
+    prisma.vehicle.findUnique = origVehFindUnique;
+    prisma.vehicleDocument.upsert = origDocUpsert;
+    prisma.verificationLog.create = origAuditCreate;
+  }
+});
+
+test('DigiLocker OAuth provider generates PKCE authorize URL when configured', () => {
+  const prevId = env.kyc.digilockerClientId;
+  const prevSecret = env.kyc.digilockerClientSecret;
+  try {
+    env.kyc.digilockerClientId = 'dlk-client-123';
+    env.kyc.digilockerClientSecret = 'dlk-secret-456';
+    const dlk = require('../src/services/verification/digilocker.provider');
+    assert.equal(dlk.isConfigured(), true);
+    const sess = dlk.createAuthSession({
+      state: 'DLK-TEST-1',
+      redirectUrl: 'https://cabapi.yogteck.com/api/verification/digilocker/callback',
+      docTypes: ['aadhaar', 'driving_license'],
+    });
+    assert.equal(sess.providerName, 'DIGILOCKER');
+    assert.ok(sess.authorizationUrl.includes('client_id=dlk-client-123'));
+    assert.ok(sess.authorizationUrl.includes('state=DLK-TEST-1'));
+    assert.ok(sess.codeVerifier.length >= 32);
+  } finally {
+    env.kyc.digilockerClientId = prevId;
+    env.kyc.digilockerClientSecret = prevSecret;
+  }
 });

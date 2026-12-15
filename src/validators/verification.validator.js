@@ -66,6 +66,7 @@ const aadhaarVerifySchema = z
       .trim()
       .regex(/^\d{6}$/, 'otp must be a 6-digit code')
       .optional(),
+    code: z.string().trim().min(1).max(512).optional(),
     driver_id: uuidOptional,
   })
   .refine(

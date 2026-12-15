@@ -19,6 +19,9 @@ const {
 
 const router = express.Router();
 
+// Public browser callback URL for DigiLocker / Sandbox DigiLocker redirect flow
+router.get('/digilocker/callback', verificationController.digiLockerCallback);
+
 const verificationRoles = authorizeRoles('travelAgent', 'driver', 'admin');
 
 router.use(authenticate(), verificationRoles);

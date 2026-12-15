@@ -417,10 +417,39 @@ const replaceDocument = asyncHandler(async (req, res) => {
   });
 });
 
+const digiLockerCallback = async (req, res) => {
+  try {
+    const data = await kycVerificationService.handleDigiLockerCallback({
+      code: req.query.code ? String(req.query.code) : null,
+      state: req.query.state ? String(req.query.state) : null,
+      sessionId: req.query.session_id ? String(req.query.session_id) : null,
+    });
+    const ok = data?.status === 'VERIFIED';
+    const title = ok ? 'DigiLocker Verification Successful' : `DigiLocker Status: ${data?.status || 'PENDING'}`;
+    const desc = ok
+      ? 'Your Aadhaar details have been verified. Please return to the Cab Partner app and tap Check Verification Status.'
+      : (data?.failure_reason || 'Please return to the Cab Partner app and tap Check Verification Status.');
+    return res
+      .status(200)
+      .type('html')
+      .send(
+        `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title></head><body style="font-family:sans-serif;max-width:480px;margin:48px auto;padding:20px;text-align:center;"><h2>${title}</h2><p>${desc}</p></body></html>`
+      );
+  } catch (err) {
+    return res
+      .status(err.statusCode || 400)
+      .type('html')
+      .send(
+        `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>DigiLocker Callback</title></head><body style="font-family:sans-serif;max-width:480px;margin:48px auto;padding:20px;text-align:center;"><h2>DigiLocker Callback Error</h2><p>${String(err.message || 'Verification could not be completed').replace(/[<>]/g, '')}</p></body></html>`
+      );
+  }
+};
+
 module.exports = {
   verifyPan,
   initAadhaar,
   verifyAadhaar,
+  digiLockerCallback,
   verifyDl,
   verifyVehicleRc,
   verifyPollutionPuc,

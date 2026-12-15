@@ -4,6 +4,15 @@ const AppError = require('../../utils/AppError');
 
 let cachedToken = null;
 let cachedTokenExpiresAt = 0;
+let cachedApiVersion = null;
+
+function resolveEffectiveBaseUrl() {
+  const { baseUrl, apiKey } = env.kyc.sandbox;
+  if (apiKey && apiKey.startsWith('key_test_') && baseUrl === 'https://api.sandbox.co.in') {
+    return 'https://test-api.sandbox.co.in';
+  }
+  return baseUrl;
+}
 
 function assertSandboxCredentials() {
   const { apiKey, apiSecret } = env.kyc.sandbox;
@@ -24,54 +33,67 @@ async function getAccessToken(forceRefresh = false) {
     return cachedToken;
   }
 
-  const { baseUrl, apiKey, apiSecret, apiVersion } = env.kyc.sandbox;
+  const baseUrl = resolveEffectiveBaseUrl();
+  const { apiKey, apiSecret, apiVersion } = env.kyc.sandbox;
+  const candidateVersions = Array.from(new Set([cachedApiVersion, apiVersion, '1.0', '1.0.0'].filter(Boolean)));
 
-  try {
-    const response = await httpClient.post(
-      `${baseUrl}/authenticate`,
-      {},
-      {
-        headers: {
-          'x-api-key': apiKey,
-          'x-api-secret': apiSecret,
-          'x-api-version': apiVersion,
-          'Content-Type': 'application/json'
+  let lastErr;
+  for (const version of candidateVersions) {
+    try {
+      const response = await httpClient.post(
+        `${baseUrl}/authenticate`,
+        {},
+        {
+          headers: {
+            'x-api-key': apiKey,
+            'x-api-secret': apiSecret,
+            'x-api-version': version,
+            'Content-Type': 'application/json'
+          }
         }
-      }
-    );
-
-    const token =
-      response.data?.access_token ||
-      response.data?.data?.access_token ||
-      response.data?.token;
-
-    if (!token) {
-      throw new AppError(
-        'Sandbox authentication succeeded but did not return an access_token',
-        502,
-        null,
-        'SANDBOX_AUTH_INVALID_RESPONSE'
       );
-    }
 
-    cachedToken = token;
-    cachedTokenExpiresAt = Date.now() + 23 * 60 * 60 * 1000;
-    return cachedToken;
-  } catch (err) {
-    if (err instanceof AppError) throw err;
-    const status = err.response?.status;
-    const providerMsg = err.response?.data?.message || err.message;
-    throw new AppError(
-      `Sandbox authentication failed: ${providerMsg}`,
-      status === 401 || status === 403 ? 502 : 503,
-      { provider_status: status || null },
-      'SANDBOX_AUTH_FAILED'
-    );
+      const token =
+        response.data?.access_token ||
+        response.data?.data?.access_token ||
+        response.data?.token;
+
+      if (!token) {
+        throw new AppError(
+          'Sandbox authentication succeeded but did not return an access_token',
+          502,
+          null,
+          'SANDBOX_AUTH_INVALID_RESPONSE'
+        );
+      }
+
+      cachedToken = token;
+      cachedApiVersion = version;
+      cachedTokenExpiresAt = Date.now() + 23 * 60 * 60 * 1000;
+      return cachedToken;
+    } catch (err) {
+      if (err instanceof AppError) throw err;
+      lastErr = err;
+      const status = err.response?.status;
+      if (status !== 400 && status !== 404) {
+        break;
+      }
+    }
   }
+
+  const status = lastErr?.response?.status;
+  const providerMsg = lastErr?.response?.data?.message || lastErr?.message || 'Unknown error';
+  throw new AppError(
+    `Sandbox authentication failed: ${providerMsg}`,
+    status === 401 || status === 403 ? 502 : 503,
+    { provider_status: status || null },
+    'SANDBOX_AUTH_FAILED'
+  );
 }
 
 async function sandboxRequest(method, path, payload = undefined) {
-  const { baseUrl, apiKey, apiVersion } = env.kyc.sandbox;
+  const baseUrl = resolveEffectiveBaseUrl();
+  const { apiKey, apiVersion } = env.kyc.sandbox;
   let token = await getAccessToken(false);
 
   const execute = async (bearerToken) =>
@@ -82,24 +104,39 @@ async function sandboxRequest(method, path, payload = undefined) {
       headers: {
         Authorization: bearerToken,
         'x-api-key': apiKey,
-        'x-api-version': apiVersion,
+        'x-api-version': cachedApiVersion || apiVersion,
         'Content-Type': 'application/json'
       }
     });
 
+  let res;
   try {
-    return await execute(token);
+    res = await execute(token);
   } catch (err) {
     if (err.response?.status === 401) {
       token = await getAccessToken(true);
       try {
-        return await execute(token);
+        res = await execute(token);
       } catch (retryErr) {
         return handleSandboxAxiosError(retryErr, path);
       }
+    } else {
+      return handleSandboxAxiosError(err, path);
     }
-    return handleSandboxAxiosError(err, path);
   }
+
+  // Some Sandbox endpoints return HTTP 200 with `{ code: 4xx/5xx, message: ... }` inside body
+  const bodyCode = Number(res?.data?.code);
+  if (Number.isInteger(bodyCode) && bodyCode >= 400) {
+    return handleSandboxAxiosError(
+      {
+        message: res.data?.message || `Sandbox returned code ${bodyCode}`,
+        response: { status: bodyCode, data: res.data }
+      },
+      path
+    );
+  }
+  return res;
 }
 
 function handleSandboxAxiosError(err, path) {
@@ -160,7 +197,13 @@ function parseMaybeDate(str) {
 
 function formatPanDob(dob) {
   if (!dob) return '01/01/1990';
-  const s = String(dob).trim();
+  if (dob instanceof Date && !Number.isNaN(dob.getTime())) {
+    const dd = String(dob.getUTCDate()).padStart(2, '0');
+    const mm = String(dob.getUTCMonth() + 1).padStart(2, '0');
+    const yyyy = dob.getUTCFullYear();
+    return `${dd}/${mm}/${yyyy}`;
+  }
+  const s = String(dob).trim().split('T')[0];
   const ddmmyyyy = /^(\d{2})[-/](\d{2})[-/](\d{4})$/.exec(s);
   if (ddmmyyyy) {
     return `${ddmmyyyy[1]}/${ddmmyyyy[2]}/${ddmmyyyy[3]}`;
@@ -227,7 +270,7 @@ async function aadhaarInit({ mode = 'OTP', aadhaarNumber, redirectUrl, docTypes 
     const requestedDocs =
       Array.isArray(docTypes) && docTypes.length > 0 ? docTypes : ['aadhaar'];
     const callbackUrl =
-      redirectUrl || `${env.publicBaseUrl.replace(/\/+$/, '')}/api/v1/app/config`;
+      redirectUrl || `${env.publicBaseUrl.replace(/\/+$/, '')}/api/verification/digilocker/callback`;
 
     const res = await sandboxRequest('POST', '/kyc/digilocker/sessions/init', {
       '@entity': 'in.co.sandbox.kyc.digilocker.session.request',

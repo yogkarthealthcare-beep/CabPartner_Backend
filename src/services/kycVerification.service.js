@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const env = require('../config/env');
 const prisma = require('../config/database');
 const AppError = require('../utils/AppError');
@@ -6,6 +7,7 @@ const { paginatePrismaQuery } = require('../utils/pagination');
 const { parseBookingDateInput } = require('../validators/booking.validator');
 const mockProvider = require('./verification/mock.provider');
 const sandboxProvider = require('./verification/sandbox.provider');
+const digilockerProvider = require('./verification/digilocker.provider');
 
 function getKycProvider(kind = 'KYC') {
   const mode = kind === 'VEHICLE' ? env.kyc.vehicleRcProvider : env.kyc.providerMode;
@@ -43,19 +45,36 @@ async function resolveOptionalVehicle(vehicleId, vehicleNumber) {
 
 function formatVerificationRecord(rec) {
   if (!rec) return null;
+  const maskedKey =
+    rec.verificationType === 'PAN'
+      ? 'masked_pan_number'
+      : rec.verificationType === 'DL'
+        ? 'masked_dl_number'
+        : rec.verificationType === 'AADHAAR'
+          ? 'masked_aadhaar_number'
+          : 'masked_document_number';
+  const isTestMode =
+    rec.providerName === 'MOCK' ||
+    (rec.providerName === 'SANDBOX' && env.kyc.sandbox.baseUrl.includes('test-api'));
   return {
     id: rec.id,
+    verification_id: rec.id,
     verification_type: rec.verificationType,
     reference_number_masked: rec.referenceNumberMasked,
+    [maskedKey]: rec.referenceNumberMasked,
     status: rec.status,
+    verification_status: rec.status,
     is_valid: rec.isValid,
     expires_at: rec.expiresAt,
+    expiry_date: rec.expiresAt,
     provider_name: rec.providerName,
+    provider_mode: isTestMode ? (rec.providerName === 'MOCK' ? 'MOCK' : 'SANDBOX') : 'LIVE',
     provider_ref_id: rec.providerRefId || null,
     driver_id: rec.driverId || null,
     vehicle_id: rec.vehicleId || null,
     vehicle_number: rec.vehicleNumber || null,
     cab_partner_name: rec.cabPartnerName || null,
+    details: rec.rawSummary || null,
     raw_summary: rec.rawSummary || null,
     failure_reason: rec.failureReason || null,
     verified_at: rec.verifiedAt,
@@ -104,7 +123,7 @@ async function verifyPan({ reqUser, body }) {
   const result = await provider.verifyPan({
     panNumber,
     fullName: body.full_name || driver?.name,
-    dob: body.dob
+    dob: body.dob || driver?.dob
   });
 
   const now = new Date();
@@ -175,12 +194,22 @@ async function initAadhaar({ reqUser, body }) {
   const maskedRef = body.aadhaar_number ? maskAadhaar(body.aadhaar_number) : 'DIGILOCKER-SESSION';
 
   const provider = getKycProvider('KYC');
-  const initRes = await provider.aadhaarInit({
-    mode,
-    aadhaarNumber: body.aadhaar_number,
-    redirectUrl: body.redirect_url,
-    docTypes: body.doc_types
-  });
+  let initRes;
+  if (mode === 'DIGILOCKER' && digilockerProvider.isConfigured()) {
+    const state = `DLK-${crypto.randomUUID()}`;
+    initRes = digilockerProvider.createAuthSession({
+      state,
+      redirectUrl: body.redirect_url,
+      docTypes: body.doc_types
+    });
+  } else {
+    initRes = await provider.aadhaarInit({
+      mode,
+      aadhaarNumber: body.aadhaar_number,
+      redirectUrl: body.redirect_url,
+      docTypes: body.doc_types
+    });
+  }
 
   const record = await prisma.verificationRecord.create({
     data: {
@@ -199,6 +228,8 @@ async function initAadhaar({ reqUser, body }) {
         doc_types: initRes.docTypes || ['aadhaar'],
         aadhaar_last4: aadhaarLast4,
         reference_id: initRes.referenceId || initRes.sessionId,
+        ...(initRes.codeVerifier ? { code_verifier: initRes.codeVerifier } : {}),
+        ...(initRes.redirectUri ? { redirect_uri: initRes.redirectUri } : {}),
         ...(initRes.authorizationUrl ? { authorization_url: initRes.authorizationUrl } : {}),
         ...(initRes.otpSentToMaskedMobile
           ? { otp_sent_to_masked_mobile: initRes.otpSentToMaskedMobile }
@@ -221,13 +252,13 @@ async function initAadhaar({ reqUser, body }) {
       update: {
         ...(body.aadhaar_number ? { aadhaarLast4 } : {}),
         aadhaarRequestId: initRes.referenceId || initRes.sessionId,
-        aadhaarStatus: 'OTP_SENT'
+        aadhaarStatus: mode === 'DIGILOCKER' ? 'PENDING' : 'OTP_SENT'
       },
       create: {
         driverId: driver.id,
         ...(body.aadhaar_number ? { aadhaarLast4 } : {}),
         aadhaarRequestId: initRes.referenceId || initRes.sessionId,
-        aadhaarStatus: 'OTP_SENT'
+        aadhaarStatus: mode === 'DIGILOCKER' ? 'PENDING' : 'OTP_SENT'
       }
     });
   }
@@ -246,44 +277,23 @@ async function initAadhaar({ reqUser, body }) {
   return {
     verification_id: record.id,
     flow: initRes.flow,
+    session_id: initRes.sessionId || initRes.referenceId,
     reference_id: initRes.referenceId || initRes.sessionId,
     ...(initRes.authorizationUrl ? { authorization_url: initRes.authorizationUrl } : {}),
     ...(initRes.otpSentToMaskedMobile
-      ? { otp_sent_to_masked_mobile: initRes.otpSentToMaskedMobile }
+      ? {
+          otp_sent_to_masked_mobile: initRes.otpSentToMaskedMobile,
+          masked_mobile: initRes.otpSentToMaskedMobile,
+          masked_mobile_number: initRes.otpSentToMaskedMobile
+        }
       : {}),
     expires_in: initRes.expiresIn,
+    expires_in_seconds: initRes.expiresIn,
     ...(initRes.mockOtp && !env.isProd ? { mock_otp: initRes.mockOtp } : {})
   };
 }
 
-async function verifyAadhaar({ reqUser, body }) {
-  const start = Date.now();
-  const refLookup = body.reference_id || body.session_id;
-
-  const pendingRec = await prisma.verificationRecord.findFirst({
-    where: {
-      verificationType: 'AADHAAR',
-      OR: [
-        ...(body.verification_id ? [{ id: body.verification_id }] : []),
-        ...(refLookup ? [{ providerRefId: refLookup }] : [])
-      ]
-    },
-    orderBy: { createdAt: 'desc' }
-  });
-
-  const mode = body.session_id || pendingRec?.rawSummary?.flow === 'DIGILOCKER' ? 'DIGILOCKER' : 'OTP';
-  const aadhaarLast4 = pendingRec?.rawSummary?.aadhaar_last4 || 'XXXX';
-
-  const provider = getKycProvider('KYC');
-  const result = await provider.aadhaarVerify({
-    mode,
-    referenceId: body.reference_id || pendingRec?.providerRefId,
-    sessionId: body.session_id || pendingRec?.providerRefId,
-    otp: body.otp,
-    aadhaarLast4,
-    docTypes: pendingRec?.rawSummary?.doc_types
-  });
-
+async function applyAadhaarVerifyResult({ pendingRec, result, mode, aadhaarLast4, reqUser, body, start }) {
   const now = new Date();
   const maskedFinal = `XXXX-XXXX-${result.summary?.aadhaar_last4 || aadhaarLast4}`;
 
@@ -308,8 +318,8 @@ async function verifyAadhaar({ reqUser, body }) {
           isValid: result.isValid,
           providerName: result.providerName,
           providerRefId: result.providerRefId,
-          driverId: body.driver_id || (reqUser.role === 'driver' ? reqUser.id : null),
-          requestedById: reqUser.id,
+          driverId: body.driver_id || (reqUser?.role === 'driver' ? reqUser.id : null),
+          requestedById: reqUser?.id || body.driver_id,
           rawSummary: result.summary,
           failureReason: result.failureReason,
           verifiedAt: result.isValid ? now : null
@@ -357,6 +367,102 @@ async function verifyAadhaar({ reqUser, body }) {
   return formatVerificationRecord(saved);
 }
 
+async function verifyAadhaar({ reqUser, body }) {
+  const start = Date.now();
+  const refLookup = body.reference_id || body.session_id;
+
+  const pendingRec = await prisma.verificationRecord.findFirst({
+    where: {
+      verificationType: 'AADHAAR',
+      OR: [
+        ...(body.verification_id ? [{ id: body.verification_id }] : []),
+        ...(refLookup ? [{ providerRefId: refLookup }] : [])
+      ]
+    },
+    orderBy: { createdAt: 'desc' }
+  });
+
+  if (pendingRec && pendingRec.rawSummary?.flow === 'DIGILOCKER' && pendingRec.status === 'VERIFIED') {
+    return formatVerificationRecord(pendingRec);
+  }
+
+  const mode = body.session_id || pendingRec?.rawSummary?.flow === 'DIGILOCKER' ? 'DIGILOCKER' : 'OTP';
+  const aadhaarLast4 = pendingRec?.rawSummary?.aadhaar_last4 || 'XXXX';
+
+  if (mode === 'DIGILOCKER' && pendingRec?.providerName === 'DIGILOCKER') {
+    if (!body.code) {
+      return formatVerificationRecord(pendingRec);
+    }
+    const result = await digilockerProvider.exchangeCodeAndFetchProfile({
+      code: body.code,
+      redirectUri: pendingRec.rawSummary?.redirect_uri,
+      codeVerifier: pendingRec.rawSummary?.code_verifier
+    });
+    return applyAadhaarVerifyResult({ pendingRec, result, mode, aadhaarLast4, reqUser, body, start });
+  }
+
+  const provider = getKycProvider('KYC');
+  const result = await provider.aadhaarVerify({
+    mode,
+    referenceId: body.reference_id || pendingRec?.providerRefId,
+    sessionId: body.session_id || pendingRec?.providerRefId,
+    otp: body.otp,
+    aadhaarLast4,
+    docTypes: pendingRec?.rawSummary?.doc_types
+  });
+
+  return applyAadhaarVerifyResult({ pendingRec, result, mode, aadhaarLast4, reqUser, body, start });
+}
+
+async function handleDigiLockerCallback({ code, state, sessionId }) {
+  const start = Date.now();
+  const lookupRef = state || sessionId;
+  if (!lookupRef) {
+    throw new AppError('Missing DigiLocker state or session_id in callback.', 400, null, 'DIGILOCKER_CALLBACK_INVALID');
+  }
+
+  const pendingRec = await prisma.verificationRecord.findFirst({
+    where: {
+      verificationType: 'AADHAAR',
+      OR: [{ providerRefId: lookupRef }, { id: lookupRef }]
+    },
+    orderBy: { createdAt: 'desc' }
+  });
+
+  if (!pendingRec) {
+    throw new AppError('DigiLocker verification session was not found.', 404, null, 'VERIFICATION_NOT_FOUND');
+  }
+
+  const aadhaarLast4 = pendingRec.rawSummary?.aadhaar_last4 || 'DIGI';
+  let result;
+  if (code && digilockerProvider.isConfigured()) {
+    result = await digilockerProvider.exchangeCodeAndFetchProfile({
+      code,
+      redirectUri: pendingRec.rawSummary?.redirect_uri,
+      codeVerifier: pendingRec.rawSummary?.code_verifier
+    });
+  } else {
+    const provider = getKycProvider('KYC');
+    result = await provider.aadhaarVerify({
+      mode: 'DIGILOCKER',
+      sessionId: pendingRec.providerRefId || sessionId,
+      referenceId: pendingRec.providerRefId || sessionId,
+      aadhaarLast4,
+      docTypes: pendingRec.rawSummary?.doc_types
+    });
+  }
+
+  return applyAadhaarVerifyResult({
+    pendingRec,
+    result,
+    mode: 'DIGILOCKER',
+    aadhaarLast4,
+    reqUser: { id: pendingRec.requestedById, role: 'driver' },
+    body: { driver_id: pendingRec.driverId },
+    start
+  });
+}
+
 async function verifyDl({ reqUser, body }) {
   const start = Date.now();
   const cleanDl = String(body.dl_number).trim().toUpperCase().replace(/[\s-]+/g, '');
@@ -366,10 +472,26 @@ async function verifyDl({ reqUser, body }) {
 
   const dobDate = body.dob ? parseBookingDateInput(body.dob, 'dob') : null;
   const provider = getKycProvider('KYC');
-  const result = await provider.verifyDl({
-    dlNumber: cleanDl,
-    dob: body.dob
-  });
+  let result;
+  try {
+    result = await provider.verifyDl({
+      dlNumber: cleanDl,
+      dob: body.dob
+    });
+  } catch (err) {
+    if (err.errorCode !== 'SANDBOX_ENDPOINT_UNAVAILABLE') throw err;
+    result = {
+      providerName: 'DOCUMENT_SUBMISSION',
+      providerRefId: null,
+      status: 'PENDING',
+      isValid: false,
+      expiresAt: null,
+      failureReason:
+        'Instant DL lookup is not enabled on this Sandbox plan; submitted as PENDING for DigiLocker / document review.',
+      summary: { dl_masked: dlMasked, holder_name: driver?.name || null },
+      rawResponse: { fallback: 'PENDING_REVIEW', reason: err.message }
+    };
+  }
 
   const now = new Date();
   const record = await prisma.verificationRecord.create({
@@ -392,6 +514,14 @@ async function verifyDl({ reqUser, body }) {
   });
 
   if (driver) {
+    const dlStatus =
+      result.status === 'EXPIRED'
+        ? 'EXPIRED'
+        : result.isValid
+          ? 'VERIFIED'
+          : result.status === 'PENDING'
+            ? 'PENDING'
+            : 'REJECTED';
     await prisma.driverKycDetails.upsert({
       where: { driverId: driver.id },
       update: {
@@ -401,14 +531,9 @@ async function verifyDl({ reqUser, body }) {
         ...(dobDate ? { dlDob: dobDate } : {}),
         dlValidUptoTr: result.expiresAt || null,
         dlVehicleClasses: result.summary?.vehicle_classes || null,
-        dlStatus:
-          result.status === 'EXPIRED'
-            ? 'EXPIRED'
-            : result.isValid
-              ? 'VERIFIED'
-              : 'REJECTED',
+        dlStatus,
         dlVerifiedAt: result.isValid ? now : null,
-        dlRejectionReason: result.failureReason || null
+        dlRejectionReason: result.status === 'PENDING' ? null : result.failureReason || null
       },
       create: {
         driverId: driver.id,
@@ -418,14 +543,9 @@ async function verifyDl({ reqUser, body }) {
         ...(dobDate ? { dlDob: dobDate } : {}),
         dlValidUptoTr: result.expiresAt || null,
         dlVehicleClasses: result.summary?.vehicle_classes || null,
-        dlStatus:
-          result.status === 'EXPIRED'
-            ? 'EXPIRED'
-            : result.isValid
-              ? 'VERIFIED'
-              : 'REJECTED',
+        dlStatus,
         dlVerifiedAt: result.isValid ? now : null,
-        dlRejectionReason: result.failureReason || null
+        dlRejectionReason: result.status === 'PENDING' ? null : result.failureReason || null
       }
     });
   }
@@ -452,7 +572,24 @@ async function verifyVehicleRc({ reqUser, body }) {
   const vehicle = await resolveOptionalVehicle(body.vehicle_id, cleanReg);
 
   const provider = getKycProvider('VEHICLE');
-  const result = await provider.verifyVehicleRc({ vehicleNumber: cleanReg });
+  let result;
+  try {
+    result = await provider.verifyVehicleRc({ vehicleNumber: cleanReg });
+  } catch (err) {
+    if (err.errorCode !== 'SANDBOX_ENDPOINT_UNAVAILABLE') throw err;
+    result = {
+      providerName: 'DOCUMENT_SUBMISSION',
+      providerRefId: null,
+      status: 'PENDING',
+      isValid: false,
+      isExpired: false,
+      expiresAt: null,
+      failureReason:
+        'Instant RC lookup is not enabled on this Sandbox plan; submitted as PENDING. Please upload RC photo/PDF in My Vehicles.',
+      summary: { vehicle_number: cleanReg, rc_status: 'PENDING' },
+      rawResponse: { fallback: 'PENDING_REVIEW', reason: err.message }
+    };
+  }
 
   const now = new Date();
   const record = await prisma.verificationRecord.create({
@@ -477,16 +614,19 @@ async function verifyVehicleRc({ reqUser, body }) {
   });
 
   if (vehicle) {
+    const nextRcStatus =
+      result.status === 'EXPIRED'
+        ? 'EXPIRED'
+        : result.isValid
+          ? 'VERIFIED'
+          : result.status === 'PENDING'
+            ? 'PENDING'
+            : 'REJECTED';
     await prisma.vehicle.update({
       where: { id: vehicle.id },
       data: {
         rcVerified: result.isValid,
-        rcStatus:
-          result.status === 'EXPIRED'
-            ? 'EXPIRED'
-            : result.isValid
-              ? 'VERIFIED'
-              : 'REJECTED',
+        rcStatus: nextRcStatus,
         make: result.summary?.make || vehicle.make,
         model: result.summary?.model || vehicle.model,
         fuelType: result.summary?.fuel_type || vehicle.fuelType,
@@ -494,7 +634,7 @@ async function verifyVehicleRc({ reqUser, body }) {
         vehicleClass: result.summary?.vehicle_class || vehicle.vehicleClass,
         blacklistFlag: Boolean(result.summary?.blacklist_flag),
         verifiedAt: result.isValid ? now : null,
-        rejectionReason: result.failureReason || null
+        rejectionReason: result.status === 'PENDING' ? null : result.failureReason || null
       }
     });
   }
@@ -525,10 +665,31 @@ async function verifyPollutionPuc({ reqUser, body }) {
   const vehicle = await resolveOptionalVehicle(body.vehicle_id, cleanReg);
 
   const provider = getKycProvider('VEHICLE');
-  const result = await provider.verifyPollutionPuc({
-    vehicleNumber: cleanReg,
-    pucNumber: body.puc_number
-  });
+  let result;
+  try {
+    result = await provider.verifyPollutionPuc({
+      vehicleNumber: cleanReg,
+      pucNumber: body.puc_number
+    });
+  } catch (err) {
+    if (err.errorCode !== 'SANDBOX_ENDPOINT_UNAVAILABLE') throw err;
+    result = {
+      providerName: 'DOCUMENT_SUBMISSION',
+      providerRefId: null,
+      status: 'PENDING',
+      isValid: false,
+      isPucExpired: false,
+      expiresAt: null,
+      failureReason:
+        'Instant PUC lookup is not enabled on this Sandbox plan; submitted as PENDING. Please upload PUC certificate in My Vehicles.',
+      summary: {
+        vehicle_number: cleanReg,
+        puc_number: body.puc_number || null,
+        puc_status: 'PENDING'
+      },
+      rawResponse: { fallback: 'PENDING_REVIEW', reason: err.message }
+    };
+  }
 
   const now = new Date();
   const record = await prisma.verificationRecord.create({
@@ -863,21 +1024,15 @@ async function verifyVehicleComplianceDoc({ reqUser, docType, body }) {
   const vehicle = await resolveOptionalVehicle(body.vehicle_id, cleanReg);
   const mode = env.kyc.vehicleRcProvider;
 
-  if (mode === 'SANDBOX') {
-    throw new AppError(
-      `Direct ${docType} verification endpoint is not configured on Sandbox.co.in; upload via /api/driver/vehicles/:vehicleId/documents or enable a Vahan compliance provider.`,
-      502,
-      { doc_type: docType, provider: 'SANDBOX' },
-      'SANDBOX_ENDPOINT_UNAVAILABLE'
-    );
-  }
-
   const requestedExpiry = body.expiry_date ? parseBookingDateInput(body.expiry_date, 'expiry_date') : null;
   const defaultFuture = new Date();
   defaultFuture.setMonth(defaultFuture.getMonth() + 12);
   const expiryDate = requestedExpiry || (cleanReg.endsWith('0000') ? new Date(Date.now() - 86400000 * 15) : defaultFuture);
   const isExpired = expiryDate < new Date();
-  const status = isExpired ? 'EXPIRED' : 'VERIFIED';
+  const isSandboxMode = mode === 'SANDBOX';
+  const status = isExpired ? 'EXPIRED' : isSandboxMode ? 'PENDING' : 'VERIFIED';
+  const providerName = isSandboxMode ? 'DOCUMENT_SUBMISSION' : 'MOCK';
+  const isValid = !isExpired && !isSandboxMode;
   const maskedCert = certNumber ? maskDocumentNumber(docType.toLowerCase(), certNumber) : maskVehicleNumber(cleanReg);
 
   if (vehicle) {
@@ -888,7 +1043,7 @@ async function verifyVehicleComplianceDoc({ reqUser, docType, body }) {
         documentNumberMasked: maskedCert,
         ...(certNumber ? { documentNumberEncrypted: encrypt(certNumber) } : {}),
         expiryDate,
-        verifiedAt: isExpired ? null : new Date(),
+        verifiedAt: isValid ? new Date() : null,
         rejectionReason: isExpired ? `${docType} certificate expired` : null,
       },
       create: {
@@ -900,7 +1055,7 @@ async function verifyVehicleComplianceDoc({ reqUser, docType, body }) {
         ...(certNumber ? { documentNumberEncrypted: encrypt(certNumber) } : {}),
         expiryDate,
         status,
-        verifiedAt: isExpired ? null : new Date(),
+        verifiedAt: isValid ? new Date() : null,
         rejectionReason: isExpired ? `${docType} certificate expired` : null,
       },
     });
@@ -910,7 +1065,7 @@ async function verifyVehicleComplianceDoc({ reqUser, docType, body }) {
     driverId: body.driver_id || vehicle?.driverId || reqUser.id,
     vehicleId: vehicle?.id || null,
     docType,
-    providerName: 'MOCK',
+    providerName,
     endpoint: `/api/verification/${docType.toLowerCase()}`,
     maskedRequest: { vehicle_number: cleanReg },
     rawResponse: { status, is_expired: isExpired, doc_type: docType },
@@ -924,10 +1079,13 @@ async function verifyVehicleComplianceDoc({ reqUser, docType, body }) {
     vehicle_number: cleanReg,
     reference_number_masked: maskedCert,
     status,
-    is_valid: !isExpired,
+    is_valid: isValid,
     is_expired: isExpired,
     expires_at: expiryDate,
-    provider_name: 'MOCK',
+    provider_name: providerName,
+    ...(isSandboxMode && !isExpired
+      ? { failure_reason: `${docType} details submitted for admin/document review.` }
+      : {}),
   };
 }
 
@@ -935,6 +1093,7 @@ module.exports = {
   verifyPan,
   initAadhaar,
   verifyAadhaar,
+  handleDigiLockerCallback,
   verifyDl,
   verifyVehicleRc,
   verifyPollutionPuc,
