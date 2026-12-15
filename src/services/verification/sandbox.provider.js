@@ -163,9 +163,18 @@ function handleSandboxAxiosError(err, path) {
     );
   }
 
-  if (status === 403 || status === 404 || status === 402) {
+  if (status === 402 || /credit|balance|wallet|quota/i.test(String(providerMessage || ''))) {
     throw new AppError(
-      `Sandbox plan or endpoint unavailable for ${path}: ${providerMessage}. Use MOCK mode in non-production if your Sandbox plan does not enable this endpoint.`,
+      `Sandbox verification credits exhausted (${providerMessage}). Please recharge your Sandbox.co.in credits or submit for admin review.`,
+      402,
+      { provider_status: status || 402, provider_path: path, provider_message: providerMessage },
+      'SANDBOX_INSUFFICIENT_CREDITS'
+    );
+  }
+
+  if (status === 403 || status === 404) {
+    throw new AppError(
+      `Sandbox plan or endpoint unavailable for ${path}: ${providerMessage}`,
       502,
       { provider_status: status, provider_path: path, provider_message: providerMessage },
       'SANDBOX_ENDPOINT_UNAVAILABLE'
@@ -557,5 +566,6 @@ module.exports = {
   aadhaarVerify,
   verifyDl,
   verifyVehicleRc,
-  verifyPollutionPuc
+  verifyPollutionPuc,
+  handleSandboxAxiosError
 };

@@ -475,3 +475,18 @@ test('DigiLocker OAuth provider ignores placeholder values and generates PKCE UR
     env.kyc.digilockerClientSecret = prevSecret;
   }
 });
+
+test('Sandbox insufficient credits error maps to 402 SANDBOX_INSUFFICIENT_CREDITS', () => {
+  const { handleSandboxAxiosError } = require('../src/services/verification/sandbox.provider');
+  assert.throws(
+    () =>
+      handleSandboxAxiosError(
+        {
+          message: 'Insufficient credits',
+          response: { status: 403, data: { message: 'Insufficient credits' } },
+        },
+        '/kyc/pan/verify'
+      ),
+    (err) => err.statusCode === 402 && err.errorCode === 'SANDBOX_INSUFFICIENT_CREDITS'
+  );
+});
