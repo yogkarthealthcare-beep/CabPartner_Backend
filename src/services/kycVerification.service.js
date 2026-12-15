@@ -8,6 +8,7 @@ const { parseBookingDateInput } = require('../validators/booking.validator');
 const mockProvider = require('./verification/mock.provider');
 const sandboxProvider = require('./verification/sandbox.provider');
 const digilockerProvider = require('./verification/digilocker.provider');
+const { computeNameMatchScore, doDatesMatch, extractNormalizedDate } = require('../utils/kycMatch');
 
 function getKycProvider(kind = 'KYC') {
   const mode = kind === 'VEHICLE' ? env.kyc.vehicleRcProvider : env.kyc.providerMode;
@@ -120,11 +121,28 @@ async function verifyPan({ reqUser, body }) {
   const driver = await resolveOptionalDriver(targetDriverId);
 
   const provider = getKycProvider('KYC');
-  const result = await provider.verifyPan({
+  const rawResult = await provider.verifyPan({
     panNumber,
     fullName: body.full_name || driver?.name,
     dob: body.dob || driver?.dob
   });
+
+  const submittedName = body.full_name || driver?.name || null;
+  const panNameMatch = computeNameMatchScore(submittedName, rawResult.summary?.name_on_pan);
+  const providerNameMismatch = rawResult.summary?.name_match === false;
+  const providerDobMismatch = rawResult.summary?.date_of_birth_match === false;
+  const detailMismatch =
+    rawResult.isValid &&
+    (providerNameMismatch || providerDobMismatch || (panNameMatch.compared && !panNameMatch.matched));
+
+  const result = detailMismatch
+    ? {
+        ...rawResult,
+        status: 'FAILED',
+        isValid: false,
+        failureReason: 'PAN details did not match the submitted holder name or date of birth.'
+      }
+    : rawResult;
 
   const now = new Date();
   const record = await prisma.verificationRecord.create({
@@ -139,20 +157,25 @@ async function verifyPan({ reqUser, body }) {
       driverId: driver?.id || null,
       cabPartnerName: body.cab_partner_name || driver?.cabPartnerName || reqUser.name || null,
       requestedById: reqUser.id,
-      rawSummary: result.summary,
+      rawSummary: {
+        ...(result.summary || {}),
+        name_match_score: panNameMatch.score
+      },
       failureReason: result.failureReason,
       verifiedAt: result.isValid ? now : null
     }
   });
 
   if (driver) {
+    const panStatus = detailMismatch ? 'NAME_MISMATCH' : result.isValid ? 'VERIFIED' : 'REJECTED';
     await prisma.driverKycDetails.upsert({
       where: { driverId: driver.id },
       update: {
         panMasked,
         panEncrypted: encrypt(panNumber),
         panName: result.summary?.name_on_pan || null,
-        panStatus: result.isValid ? 'VERIFIED' : 'REJECTED',
+        panStatus,
+        ...(panNameMatch.score !== null ? { panNameMatchScore: panNameMatch.score } : {}),
         panAadhaarLinked: result.summary?.pan_aadhaar_linked ?? null,
         panVerifiedAt: result.isValid ? now : null,
         panRejectionReason: result.failureReason || null
@@ -162,7 +185,8 @@ async function verifyPan({ reqUser, body }) {
         panMasked,
         panEncrypted: encrypt(panNumber),
         panName: result.summary?.name_on_pan || null,
-        panStatus: result.isValid ? 'VERIFIED' : 'REJECTED',
+        panStatus,
+        ...(panNameMatch.score !== null ? { panNameMatchScore: panNameMatch.score } : {}),
         panAadhaarLinked: result.summary?.pan_aadhaar_linked ?? null,
         panVerifiedAt: result.isValid ? now : null,
         panRejectionReason: result.failureReason || null
@@ -296,9 +320,36 @@ async function initAadhaar({ reqUser, body }) {
   };
 }
 
-async function applyAadhaarVerifyResult({ pendingRec, result, mode, aadhaarLast4, reqUser, body, start }) {
+async function applyAadhaarVerifyResult({ pendingRec, result: rawResult, mode, aadhaarLast4, reqUser, body, start }) {
   const now = new Date();
-  const maskedFinal = `XXXX-XXXX-${result.summary?.aadhaar_last4 || aadhaarLast4}`;
+  const maskedFinal = `XXXX-XXXX-${rawResult.summary?.aadhaar_last4 || aadhaarLast4}`;
+  const targetDriverId =
+    pendingRec?.driverId ||
+    body.driver_id ||
+    (reqUser?.role === 'driver' ? reqUser.id : null);
+  const driver = targetDriverId ? await resolveOptionalDriver(targetDriverId) : null;
+
+  const nameCheck = computeNameMatchScore(driver?.name, rawResult.summary?.name);
+  const dobCheck = doDatesMatch(driver?.dob, rawResult.summary?.dob);
+  const detailMismatch =
+    rawResult.isValid &&
+    driver &&
+    ((nameCheck.compared && !nameCheck.matched) || (dobCheck.compared && !dobCheck.matched));
+
+  const result = detailMismatch
+    ? {
+        ...rawResult,
+        status: 'FAILED',
+        isValid: false,
+        failureReason: `Aadhaar details (${rawResult.summary?.name || 'name/DOB'}) do not match your registered profile (${driver.name}).`
+      }
+    : rawResult;
+
+  const summaryWithMatch = {
+    ...(result.summary || {}),
+    ...(nameCheck.compared ? { name_match: nameCheck.matched, name_match_score: nameCheck.score } : {}),
+    ...(dobCheck.compared ? { date_of_birth_match: dobCheck.matched } : {})
+  };
 
   const saved = pendingRec
     ? await prisma.verificationRecord.update({
@@ -307,7 +358,7 @@ async function applyAadhaarVerifyResult({ pendingRec, result, mode, aadhaarLast4
           referenceNumberMasked: maskedFinal,
           status: result.status,
           isValid: result.isValid,
-          rawSummary: result.summary,
+          rawSummary: summaryWithMatch,
           failureReason: result.failureReason,
           verifiedAt: result.isValid ? now : null
         }
@@ -321,37 +372,68 @@ async function applyAadhaarVerifyResult({ pendingRec, result, mode, aadhaarLast4
           isValid: result.isValid,
           providerName: result.providerName,
           providerRefId: result.providerRefId,
-          driverId: body.driver_id || (reqUser?.role === 'driver' ? reqUser.id : null),
+          driverId: targetDriverId,
           requestedById: reqUser?.id || body.driver_id,
-          rawSummary: result.summary,
+          rawSummary: summaryWithMatch,
           failureReason: result.failureReason,
           verifiedAt: result.isValid ? now : null
         }
       });
 
   if (saved.driverId) {
+    const normalizedDob = extractNormalizedDate(result.summary?.dob);
+    const parsedAadhaarDob = normalizedDob?.full ? new Date(`${normalizedDob.full}T00:00:00.000Z`) : null;
+    const aadhaarStatus = detailMismatch
+      ? 'NAME_MISMATCH'
+      : result.isValid
+        ? 'VERIFIED'
+        : result.status === 'PENDING'
+          ? 'PENDING'
+          : 'REJECTED';
+
+    // Also update DL if DigiLocker returned verified driving_license details matching the driver
+    const dlFromDigi = result.summary?.driving_license;
+    let dlAutoFields = {};
+    if (dlFromDigi && result.isValid) {
+      const dlNameMatch = computeNameMatchScore(driver?.name, dlFromDigi.holder_name);
+      const dlMatched = !dlNameMatch.compared || dlNameMatch.matched;
+      dlAutoFields = {
+        dlName: dlFromDigi.holder_name || null,
+        dlVehicleClasses: dlFromDigi.vehicle_classes || null,
+        dlStatus: dlMatched ? 'VERIFIED' : 'NAME_MISMATCH',
+        ...(dlNameMatch.score !== null ? { dlNameMatchScore: dlNameMatch.score } : {}),
+        ...(dlMatched ? { dlVerifiedAt: now, dlRejectionReason: null } : { dlRejectionReason: 'DL name mismatch with profile' })
+      };
+    }
+
     await prisma.driverKycDetails.upsert({
       where: { driverId: saved.driverId },
       update: {
         aadhaarLast4: result.summary?.aadhaar_last4 || aadhaarLast4,
         aadhaarName: result.summary?.name || null,
+        ...(parsedAadhaarDob ? { aadhaarDob: parsedAadhaarDob } : {}),
         aadhaarGender: result.summary?.gender || null,
         aadhaarState: result.summary?.state || null,
         aadhaarPincode: result.summary?.pincode || null,
-        aadhaarStatus: result.isValid ? 'VERIFIED' : result.status === 'PENDING' ? 'PENDING' : 'REJECTED',
+        ...(nameCheck.score !== null ? { aadhaarNameMatchScore: nameCheck.score } : {}),
+        aadhaarStatus,
         aadhaarVerifiedAt: result.isValid ? now : null,
-        aadhaarRejectionReason: result.failureReason || null
+        aadhaarRejectionReason: result.failureReason || null,
+        ...dlAutoFields
       },
       create: {
         driverId: saved.driverId,
         aadhaarLast4: result.summary?.aadhaar_last4 || aadhaarLast4,
         aadhaarName: result.summary?.name || null,
+        ...(parsedAadhaarDob ? { aadhaarDob: parsedAadhaarDob } : {}),
         aadhaarGender: result.summary?.gender || null,
         aadhaarState: result.summary?.state || null,
         aadhaarPincode: result.summary?.pincode || null,
-        aadhaarStatus: result.isValid ? 'VERIFIED' : result.status === 'PENDING' ? 'PENDING' : 'REJECTED',
+        ...(nameCheck.score !== null ? { aadhaarNameMatchScore: nameCheck.score } : {}),
+        aadhaarStatus,
         aadhaarVerifiedAt: result.isValid ? now : null,
-        aadhaarRejectionReason: result.failureReason || null
+        aadhaarRejectionReason: result.failureReason || null,
+        ...dlAutoFields
       }
     });
   }
@@ -475,15 +557,15 @@ async function verifyDl({ reqUser, body }) {
 
   const dobDate = body.dob ? parseBookingDateInput(body.dob, 'dob') : null;
   const provider = getKycProvider('KYC');
-  let result;
+  let rawResult;
   try {
-    result = await provider.verifyDl({
+    rawResult = await provider.verifyDl({
       dlNumber: cleanDl,
       dob: body.dob
     });
   } catch (err) {
     if (err.errorCode !== 'SANDBOX_ENDPOINT_UNAVAILABLE') throw err;
-    result = {
+    rawResult = {
       providerName: 'DOCUMENT_SUBMISSION',
       providerRefId: null,
       status: 'PENDING',
@@ -495,6 +577,17 @@ async function verifyDl({ reqUser, body }) {
       rawResponse: { fallback: 'PENDING_REVIEW', reason: err.message }
     };
   }
+
+  const dlNameCheck = computeNameMatchScore(driver?.name, rawResult.summary?.holder_name);
+  const dlMismatch = rawResult.isValid && dlNameCheck.compared && !dlNameCheck.matched;
+  const result = dlMismatch
+    ? {
+        ...rawResult,
+        status: 'FAILED',
+        isValid: false,
+        failureReason: `Driving Licence holder (${rawResult.summary?.holder_name}) does not match your profile name (${driver.name}).`
+      }
+    : rawResult;
 
   const now = new Date();
   const record = await prisma.verificationRecord.create({
@@ -510,15 +603,19 @@ async function verifyDl({ reqUser, body }) {
       driverId: driver?.id || null,
       cabPartnerName: body.cab_partner_name || driver?.cabPartnerName || reqUser.name || null,
       requestedById: reqUser.id,
-      rawSummary: result.summary,
+      rawSummary: {
+        ...(result.summary || {}),
+        ...(dlNameCheck.compared ? { name_match_score: dlNameCheck.score } : {})
+      },
       failureReason: result.failureReason,
       verifiedAt: result.isValid ? now : null
     }
   });
 
   if (driver) {
-    const dlStatus =
-      result.status === 'EXPIRED'
+    const dlStatus = dlMismatch
+      ? 'NAME_MISMATCH'
+      : result.status === 'EXPIRED'
         ? 'EXPIRED'
         : result.isValid
           ? 'VERIFIED'

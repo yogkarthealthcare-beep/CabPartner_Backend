@@ -490,3 +490,107 @@ test('Sandbox insufficient credits error maps to 402 SANDBOX_INSUFFICIENT_CREDIT
     (err) => err.statusCode === 402 && err.errorCode === 'SANDBOX_INSUFFICIENT_CREDITS'
   );
 });
+
+test('DigiLocker XML parser and Aadhaar name/DOB matcher verify matching profiles and reject mismatches', async () => {
+  const { parseDigiLockerDocumentPayload } = require('../src/services/verification/sandbox.provider');
+  const { computeNameMatchScore, doDatesMatch } = require('../src/utils/kycMatch');
+  const kycService = require('../src/services/kycVerification.service');
+
+  const parsedXml = parseDigiLockerDocumentPayload(
+    '<KycRes><UidData uid="999988887777"><Poi name="Vikas Rajput" dob="02-09-1996" gender="M"/><Poa state="Uttar Pradesh" pc="208025"/></UidData></KycRes>'
+  );
+  assert.equal(parsedXml.uid, '999988887777');
+  assert.equal(parsedXml.name, 'Vikas Rajput');
+  assert.equal(parsedXml.dob, '02-09-1996');
+  assert.equal(parsedXml.address.state, 'Uttar Pradesh');
+  assert.equal(parsedXml.address.pc, '208025');
+
+  assert.equal(computeNameMatchScore('Vikas Rajput', 'Vikas Rajput').matched, true);
+  assert.equal(computeNameMatchScore('Vikas Rajput', 'Vikas Singh Rajput').matched, true);
+  assert.equal(computeNameMatchScore('Vikas Rajput', 'Rahul Verma').matched, false);
+  assert.equal(doDatesMatch(new Date('1996-09-02T00:00:00Z'), '02-09-1996').matched, true);
+  assert.equal(doDatesMatch(new Date('1996-09-02T00:00:00Z'), '05-01-1990').matched, false);
+
+  const origUserFind = prisma.user.findUnique;
+  const origRecFind = prisma.verificationRecord.findFirst;
+  const origRecUpdate = prisma.verificationRecord.update;
+  const origKycUpsert = prisma.driverKycDetails.upsert;
+  const origLogCreate = prisma.verificationLog.create;
+  try {
+    prisma.user.findUnique = async () => ({
+      id: 'drv-match-1',
+      name: 'Vikas Rajput',
+      dob: new Date('1996-09-02T00:00:00Z'),
+    });
+    prisma.verificationRecord.findFirst = async () => ({
+      id: 'ver-dlk-1',
+      driverId: 'drv-match-1',
+      requestedById: 'drv-match-1',
+      providerName: 'DIGILOCKER',
+      providerRefId: 'DLK-1',
+      rawSummary: { flow: 'DIGILOCKER', aadhaar_last4: '7777', redirect_uri: 'https://x/cb', code_verifier: 'v' },
+      status: 'PENDING',
+    });
+    let savedKycStatus = null;
+    prisma.verificationRecord.update = async ({ data }) => ({
+      id: 'ver-dlk-1',
+      verificationType: 'AADHAAR',
+      driverId: 'drv-match-1',
+      providerName: 'DIGILOCKER',
+      ...data,
+    });
+    prisma.driverKycDetails.upsert = async ({ update }) => {
+      savedKycStatus = update.aadhaarStatus;
+      return update;
+    };
+    prisma.verificationLog.create = async () => ({});
+
+    // Simulate verified DigiLocker response with mismatched name -> must NOT approve
+    const digiProvider = require('../src/services/verification/digilocker.provider');
+    const origExchange = digiProvider.exchangeCodeAndFetchProfile;
+    try {
+      digiProvider.exchangeCodeAndFetchProfile = async () => ({
+        providerName: 'DIGILOCKER',
+        status: 'VERIFIED',
+        isValid: true,
+        expiresAt: null,
+        failureReason: null,
+        summary: { flow: 'DIGILOCKER', aadhaar_last4: '7777', name: 'Someone Else', dob: '02-09-1996' },
+        rawResponse: {},
+      });
+      const mismatchOut = await kycService.verifyAadhaar({
+        reqUser: { id: 'drv-match-1', role: 'driver' },
+        body: { verification_id: 'ver-dlk-1', code: 'auth-code-1' },
+      });
+      assert.equal(mismatchOut.status, 'FAILED');
+      assert.equal(mismatchOut.is_valid, false);
+      assert.equal(savedKycStatus, 'NAME_MISMATCH');
+
+      // Now matching name + DOB -> VERIFIED and saved to DB
+      digiProvider.exchangeCodeAndFetchProfile = async () => ({
+        providerName: 'DIGILOCKER',
+        status: 'VERIFIED',
+        isValid: true,
+        expiresAt: null,
+        failureReason: null,
+        summary: { flow: 'DIGILOCKER', aadhaar_last4: '7777', name: 'Vikas Rajput', dob: '02-09-1996' },
+        rawResponse: {},
+      });
+      const matchOut = await kycService.verifyAadhaar({
+        reqUser: { id: 'drv-match-1', role: 'driver' },
+        body: { verification_id: 'ver-dlk-1', code: 'auth-code-2' },
+      });
+      assert.equal(matchOut.status, 'VERIFIED');
+      assert.equal(matchOut.is_valid, true);
+      assert.equal(savedKycStatus, 'VERIFIED');
+    } finally {
+      digiProvider.exchangeCodeAndFetchProfile = origExchange;
+    }
+  } finally {
+    prisma.user.findUnique = origUserFind;
+    prisma.verificationRecord.findFirst = origRecFind;
+    prisma.verificationRecord.update = origRecUpdate;
+    prisma.driverKycDetails.upsert = origKycUpsert;
+    prisma.verificationLog.create = origLogCreate;
+  }
+});

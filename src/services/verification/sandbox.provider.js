@@ -1,3 +1,4 @@
+const axios = require('axios');
 const env = require('../../config/env');
 const httpClient = require('../../utils/httpClient');
 const AppError = require('../../utils/AppError');
@@ -276,17 +277,32 @@ async function verifyPan({ panNumber, fullName, dob }) {
 
 async function aadhaarInit({ mode = 'OTP', aadhaarNumber, redirectUrl, docTypes }) {
   if (mode === 'DIGILOCKER') {
-    const requestedDocs =
+    let requestedDocs =
       Array.isArray(docTypes) && docTypes.length > 0 ? docTypes : ['aadhaar'];
     const callbackUrl =
       redirectUrl || `${env.publicBaseUrl.replace(/\/+$/, '')}/api/verification/digilocker/callback`;
 
-    const res = await sandboxRequest('POST', '/kyc/digilocker/sessions/init', {
-      '@entity': 'in.co.sandbox.kyc.digilocker.session.request',
-      flow: 'signin',
-      doc_types: requestedDocs,
-      redirect_url: callbackUrl
-    });
+    let res;
+    try {
+      res = await sandboxRequest('POST', '/kyc/digilocker/sessions/init', {
+        '@entity': 'in.co.sandbox.kyc.digilocker.session.request',
+        flow: 'signin',
+        doc_types: requestedDocs,
+        redirect_url: callbackUrl
+      });
+    } catch (err) {
+      if ((err.statusCode === 400 || err.statusCode === 422) && requestedDocs.length > 1) {
+        requestedDocs = ['aadhaar'];
+        res = await sandboxRequest('POST', '/kyc/digilocker/sessions/init', {
+          '@entity': 'in.co.sandbox.kyc.digilocker.session.request',
+          flow: 'signin',
+          doc_types: requestedDocs,
+          redirect_url: callbackUrl
+        });
+      } else {
+        throw err;
+      }
+    }
 
     const data = res.data?.data || res.data || {};
     return {
@@ -336,12 +352,99 @@ async function aadhaarInit({ mode = 'OTP', aadhaarNumber, redirectUrl, docTypes 
   };
 }
 
+function pickXmlField(xml, attrOrTag) {
+  const s = String(xml || '');
+  const attr = new RegExp(`\\b${attrOrTag}="([^"]*)"`, 'i').exec(s);
+  if (attr && attr[1].trim()) return attr[1].trim();
+  const tag = new RegExp(`<[^>]*\\b${attrOrTag}[^>]*>([^<]+)</`, 'i').exec(s);
+  return tag && tag[1].trim() ? tag[1].trim() : null;
+}
+
+function parseDigiLockerDocumentPayload(raw) {
+  if (!raw) return {};
+  if (typeof raw === 'object' && !Buffer.isBuffer(raw)) {
+    const poi = raw.UidData?.Poi || raw.Poi || raw.CertificateData?.KycRes?.UidData?.Poi || {};
+    const poa = raw.UidData?.Poa || raw.Poa || raw.CertificateData?.KycRes?.UidData?.Poa || {};
+    const uid = raw.uid || raw.UidData?.uid || raw.CertificateData?.KycRes?.UidData?.uid || null;
+    return {
+      ...raw,
+      uid: uid || raw.uid || null,
+      name: raw.name || raw.holder_name || poi.name || null,
+      dob: raw.date_of_birth || raw.dob || poi.dob || poi.yob || null,
+      gender: raw.gender || poi.gender || null,
+      address: raw.address || {
+        state: poa.state || raw.state || null,
+        pc: poa.pc || raw.pincode || null
+      }
+    };
+  }
+
+  const text = String(raw).trim();
+  if (text.startsWith('{') || text.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(text);
+      return parseDigiLockerDocumentPayload(parsed?.data || parsed);
+    } catch (_e) {
+      // Fallback to XML extraction
+    }
+  }
+
+  return {
+    uid: pickXmlField(text, 'uid'),
+    name: pickXmlField(text, 'name'),
+    dob: pickXmlField(text, 'dob') || pickXmlField(text, 'yob'),
+    gender: pickXmlField(text, 'gender'),
+    dl_number: pickXmlField(text, 'dl_number') || pickXmlField(text, 'dlNo') || pickXmlField(text, 'number'),
+    valid_upto: pickXmlField(text, 'valid_upto') || pickXmlField(text, 'expiry_date'),
+    address: {
+      state: pickXmlField(text, 'state'),
+      pc: pickXmlField(text, 'pc') || pickXmlField(text, 'pincode')
+    }
+  };
+}
+
+async function fetchDigiLockerDocumentData(sessionId, docType) {
+  const docRes = await sandboxRequest('GET', `/kyc/digilocker/sessions/${sessionId}/documents/${docType}`);
+  const docData = docRes.data?.data || docRes.data || {};
+  const directParsed = parseDigiLockerDocumentPayload(docData);
+  const files = Array.isArray(docData.files) ? docData.files : [];
+  if (files.length === 0 || (directParsed.name && (directParsed.uid || directParsed.dl_number))) {
+    return directParsed;
+  }
+
+  for (const fileEntry of files) {
+    const fileUrl = fileEntry?.url || fileEntry?.download_url;
+    if (!fileUrl) continue;
+    try {
+      const fileRes = await axios.get(fileUrl, {
+        timeout: env.httpClient.timeoutMs,
+        responseType: 'text',
+        transformResponse: [(d) => d]
+      });
+      const fromFile = parseDigiLockerDocumentPayload(fileRes.data);
+      if (fromFile.name || fromFile.uid || fromFile.dob || fromFile.dl_number) {
+        return {
+          ...directParsed,
+          ...fromFile,
+          address: {
+            state: fromFile.address?.state || directParsed.address?.state || null,
+            pc: fromFile.address?.pc || directParsed.address?.pc || null
+          }
+        };
+      }
+    } catch (_err) {
+      // Ignore individual S3 file fetch failures and continue inspecting remaining files
+    }
+  }
+  return directParsed;
+}
+
 async function aadhaarVerify({ mode = 'OTP', referenceId, otp, sessionId, aadhaarLast4 = 'XXXX', docTypes }) {
   if (mode === 'DIGILOCKER') {
     const statusRes = await sandboxRequest('GET', `/kyc/digilocker/sessions/${sessionId}/status`);
     const statusData = statusRes.data?.data || statusRes.data || {};
     const sessStatus = String(statusData.status || '').toLowerCase();
-    const isSucceeded = ['succeeded', 'success', 'completed', 'authenticated', 'verified'].includes(sessStatus);
+    const isSucceeded = ['succeeded', 'success', 'consented', 'completed', 'authenticated', 'verified'].includes(sessStatus);
 
     if (!isSucceeded) {
       return {
@@ -356,25 +459,24 @@ async function aadhaarVerify({ mode = 'OTP', referenceId, otp, sessionId, aadhaa
       };
     }
 
-    const docRes = await sandboxRequest('GET', `/kyc/digilocker/sessions/${sessionId}/documents/aadhaar`);
-    const docData = docRes.data?.data || docRes.data || {};
+    const docData = await fetchDigiLockerDocumentData(sessionId, 'aadhaar');
     const maskedUid = docData.uid ? String(docData.uid).slice(-4) : aadhaarLast4;
 
     let dlSummary = null;
+    const consented = Array.isArray(statusData.documents_consented) ? statusData.documents_consented : [];
     const requestedDocs = Array.isArray(docTypes) ? docTypes : [];
-    if (requestedDocs.includes('driving_license')) {
+    if (consented.includes('driving_license') || requestedDocs.includes('driving_license')) {
       try {
-        const dlRes = await sandboxRequest(
-          'GET',
-          `/kyc/digilocker/sessions/${sessionId}/documents/driving_license`
-        );
-        const dlData = dlRes.data?.data || dlRes.data || {};
-        dlSummary = {
-          holder_name: dlData.name || dlData.holder_name || null,
-          dl_number_last4: dlData.dl_number ? String(dlData.dl_number).slice(-4) : null,
-          valid_upto: dlData.valid_upto || dlData.expiry_date || null,
-          vehicle_classes: dlData.cov || dlData.vehicle_classes || null
-        };
+        const dlData = await fetchDigiLockerDocumentData(sessionId, 'driving_license');
+        if (dlData.name || dlData.dl_number) {
+          dlSummary = {
+            holder_name: dlData.name || dlData.holder_name || null,
+            dl_number: dlData.dl_number || null,
+            dl_number_last4: dlData.dl_number ? String(dlData.dl_number).slice(-4) : null,
+            valid_upto: dlData.valid_upto || dlData.expiry_date || null,
+            vehicle_classes: dlData.cov || dlData.vehicle_classes || null
+          };
+        }
       } catch (_dlErr) {
         dlSummary = null;
       }
@@ -567,5 +669,6 @@ module.exports = {
   verifyDl,
   verifyVehicleRc,
   verifyPollutionPuc,
-  handleSandboxAxiosError
+  handleSandboxAxiosError,
+  parseDigiLockerDocumentPayload
 };
