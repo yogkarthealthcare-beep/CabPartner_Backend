@@ -255,8 +255,12 @@ model User {
   isDemo                Boolean             @default(false)
   isDeleted             Boolean             @default(false)
   deletedAt             DateTime?
-  cancellationCount     Int                 @default(0)
-  averageRating         Decimal             @default(0) @db.Decimal(3, 2)
+  cancellationCount           Int                 @default(0)
+  pendingPenaltyAmount        Decimal             @default(0) @db.Decimal(12, 2)
+  monthlyCancelCount          Int                 @default(0)
+  cancelCountMonth            String?
+  subscriptionPriorityPenalty Int                 @default(0)
+  averageRating               Decimal             @default(0) @db.Decimal(3, 2)
   ratingCount           Int                 @default(0)
   createdAt             DateTime            @default(now())
   updatedAt             DateTime            @updatedAt
@@ -549,12 +553,16 @@ model Booking {
   currentStage              Int                  @default(1)
   status                    BookingStatus        @default(DRAFT)
   publishedAt               DateTime?
-  refundedAmount            Decimal              @default(0) @db.Decimal(12, 2)
-  refundStatus              String?
-  cancelledBy               String?
-  cancelledAt               DateTime?
-  cancellationReason        String?
-  cancellationCharges       Decimal              @default(0) @db.Decimal(12, 2)
+  refundedAmount               Decimal              @default(0) @db.Decimal(12, 2)
+  refundStatus                 String?
+  refundNotes                  String?
+  cancelledBy                  String?
+  cancelledAt                  DateTime?
+  cancellationReason           String?
+  cancellationCharges          Decimal              @default(0) @db.Decimal(12, 2)
+  penaltyAmount                Decimal              @default(0) @db.Decimal(12, 2)
+  penaltyStatus                String?
+  cancellationPolicyAcceptedAt DateTime?
   startedAt          DateTime?
   completedAt        DateTime?
   createdAt          DateTime      @default(now())

@@ -8,6 +8,12 @@ const settingsService = require('./settings.service');
 const notificationService = require('./notification.service');
 const { parseBookingDateInput } = require('../validators/booking.validator');
 const { evaluateDriverMarketplaceAccess } = require('../utils/driverAccess');
+const {
+  computeAgentPenalty,
+  getMonthKey,
+  getPolicyConfig,
+} = require('../utils/cancellationPolicy');
+const { initiateGatewayRefund } = require('../utils/paymentCrypto');
 
 const OPEN_FOR_APPLICATION_STATUSES = [
   'PUBLISHED',
@@ -1031,20 +1037,289 @@ async function cancelBooking({ reqUser, bookingId, body }) {
   }
 
   const now = new Date();
-  const freeHours = Number(settingsService.getCachedSetting('free_cancellation_hours', '2')) || 2;
-  const feePercent = Number(settingsService.getCachedSetting('cancellation_fee_percent', '10')) || 10;
+  const isDriverCancelling = isAssignedDriver && !isCreator && reqUser.role !== 'admin';
 
-  let cancellationCharges = 0;
-  if (bookingMeta.assignedDriverId && bookingMeta.pickupDate) {
-    const hoursUntilPickup = (new Date(bookingMeta.pickupDate).getTime() - now.getTime()) / 3600000;
-    if (hoursUntilPickup < freeHours) {
-      cancellationCharges = Number(
-        ((Number(bookingMeta.bookingAmount || 0) * feePercent) / 100).toFixed(2)
-      );
-    }
+  // Driver-initiated cancellation: re-open booking to marketplace, impact driver rating & priority, no automatic refund.
+  if (isDriverCancelling) {
+    const driverOutcome = await prisma.$transaction(async (tx) => {
+      const driver = await tx.user.findUnique({ where: { id: reqUser.id } });
+      const curRating = Number(driver?.averageRating || 0);
+      const nextRating =
+        curRating > 0 ? Number(Math.max(1.0, curRating - 0.15).toFixed(2)) : curRating;
+
+      const updatedDriver = await tx.user.update({
+        where: { id: reqUser.id },
+        data: {
+          cancellationCount: { increment: 1 },
+          subscriptionPriorityPenalty: { increment: 1 },
+          ...(curRating > 0 ? { averageRating: nextRating } : {}),
+        },
+      });
+
+      const reopenedBooking = await tx.booking.update({
+        where: { id: bookingMeta.id },
+        data: {
+          status: 'PUBLISHED',
+          assignedDriverId: null,
+          assignedVehicleId: null,
+          driverApprovalStatus: 'PENDING',
+          driverApprovedAt: null,
+          driverApprovedBy: null,
+          chatEnabled: false,
+          cancellationReason: body.reason,
+          refundStatus: 'NOT_ELIGIBLE',
+          refundNotes:
+            'Driver-initiated cancellation is not eligible for commission refund. Refund applies only when the agent cancels.',
+        },
+      });
+
+      await tx.bookingDriverSelection.updateMany({
+        where: {
+          bookingId: bookingMeta.id,
+          driverId: reqUser.id,
+          status: { in: ['PENDING_APPROVAL', 'APPROVED'] },
+        },
+        data: { status: 'WITHDRAWN', rejectionReason: `Driver cancelled: ${body.reason}` },
+      });
+
+      await tx.bookingStatusHistory.create({
+        data: {
+          bookingId: bookingMeta.id,
+          fromStatus: bookingMeta.status,
+          toStatus: 'PUBLISHED',
+          changedBy: reqUser.id,
+          role: reqUser.role,
+          reason: body.reason,
+          remarks: 'Driver cancelled; booking reopened to marketplace',
+        },
+      });
+
+      if (bookingMeta.creatorId) {
+        await notificationService.createAndDispatchNotification({
+          userId: bookingMeta.creatorId,
+          type: 'BOOKING_CANCELLED',
+          title: 'Driver Cancelled — Booking Reopened',
+          body: `Driver cancelled booking ${bookingMeta.bookingCode || bookingMeta.id} (${body.reason}). It has been reopened to the marketplace.`,
+          referenceId: bookingMeta.id,
+          data: { booking_id: bookingMeta.id, reopened: true },
+          tx,
+        });
+      }
+
+      return { reopenedBooking, updatedDriver };
+    });
+
+    return {
+      booking_id: driverOutcome.reopenedBooking.id,
+      booking_code: driverOutcome.reopenedBooking.bookingCode,
+      status: driverOutcome.reopenedBooking.status,
+      reopened: true,
+      refund_eligible: false,
+      refund_status: 'NOT_ELIGIBLE',
+      refund_notes:
+        'Driver-initiated cancellation is not eligible for commission refund. Refund applies only when the agent cancels.',
+      penalty_amount: 0,
+      penalty_status: 'NONE',
+      driver_cancellation_count: driverOutcome.updatedDriver.cancellationCount,
+      rating_impacted: true,
+      subscription_priority_impacted: true,
+    };
   }
 
-  const cancelled = await prisma.$transaction(async (tx) => {
+  // Agent / Creator or Admin cancellation: tiered penalty (% of commission) + full 100% commission refund to driver.
+  const policyCfg = getPolicyConfig();
+  const penaltyCalc =
+    reqUser.role !== 'admin' || isCreator
+      ? computeAgentPenalty({ booking: bookingMeta, now })
+      : { penaltyAmount: 0, penaltyPercent: 0, hoursUntilPickup: null, tierLabel: 'ADMIN_WAIVED' };
+
+  const paidPayments = await prisma.payment.findMany({
+    where: { bookingId: bookingMeta.id, status: 'paid' },
+    orderBy: { paidAt: 'desc' },
+  });
+  const paidViaWallet = await prisma.walletTransaction.aggregate({
+    where: {
+      bookingId: bookingMeta.id,
+      type: 'DEBIT',
+      category: 'BOOKING_PAYMENT',
+      status: 'SUCCESS',
+    },
+    _sum: { amount: true },
+  });
+
+  const gatewayPaidAmount = paidPayments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
+  const totalWalletPaid = Number(paidViaWallet._sum?.amount || 0);
+  const driverRefundAmount = Number(
+    (gatewayPaidAmount > 0 ? gatewayPaidAmount : totalWalletPaid).toFixed(2)
+  );
+
+  // Trigger gateway refund (if Razorpay live payment exists) BEFORE committing state
+  let gatewayRefundInfo = null;
+  if (driverRefundAmount > 0 && paidPayments.length > 0 && bookingMeta.assignedDriverId) {
+    const primaryPay = paidPayments[0];
+    gatewayRefundInfo = await initiateGatewayRefund({
+      gatewayPaymentId: primaryPay.gatewayPaymentId,
+      amount: driverRefundAmount,
+      reason: `Agent cancelled booking ${bookingMeta.bookingCode || bookingMeta.id}`,
+      provider: primaryPay.provider || 'MOCK',
+    });
+  }
+
+  const autoDeductWallet = body.auto_deduct_wallet !== false;
+  const currentMonth = getMonthKey(now);
+
+  const outcome = await prisma.$transaction(async (tx) => {
+    let refundStatus = driverRefundAmount > 0 ? 'PROCESSED' : null;
+    let refundNotes = null;
+    if (driverRefundAmount > 0 && bookingMeta.assignedDriverId) {
+      refundStatus = gatewayRefundInfo?.status || 'PROCESSED';
+      refundNotes = `Full commission refund INR ${driverRefundAmount.toFixed(2)} (${gatewayRefundInfo?.etaText || '1-2 working days'})`;
+
+      // Update paid Payment rows -> refunded
+      if (paidPayments.length > 0) {
+        await tx.payment.updateMany({
+          where: { id: { in: paidPayments.map((p) => p.id) } },
+          data: { status: 'refunded', failureReason: `Agent cancelled: ${body.reason}` },
+        });
+      }
+
+      // Credit driver wallet when paid via wallet or mock gateway
+      const isLiveGatewayRefund =
+        paidPayments[0]?.provider === 'RAZORPAY' && refundStatus === 'INITIATED';
+      if (!isLiveGatewayRefund) {
+        let drvWallet = await tx.wallet.findUnique({ where: { userId: bookingMeta.assignedDriverId } });
+        if (!drvWallet) {
+          drvWallet = await tx.wallet.create({
+            data: { userId: bookingMeta.assignedDriverId, balance: 0, currency: 'INR', status: 'ACTIVE' },
+          });
+        }
+        const wRows = await tx.$queryRawUnsafe(
+          `SELECT id, balance FROM wallets WHERE id = $1 FOR UPDATE`,
+          drvWallet.id
+        );
+        const balanceBefore = Number(wRows[0].balance || 0);
+        const balanceAfter = Number((balanceBefore + driverRefundAmount).toFixed(2));
+        await tx.wallet.update({ where: { id: drvWallet.id }, data: { balance: balanceAfter } });
+
+        await tx.walletTransaction.create({
+          data: {
+            transactionId: `TXN-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+            walletId: drvWallet.id,
+            userId: bookingMeta.assignedDriverId,
+            bookingId: bookingMeta.id,
+            type: 'CREDIT',
+            category: 'BOOKING_REFUND',
+            amount: driverRefundAmount,
+            balanceBefore,
+            balanceAfter,
+            counterpartyName: bookingMeta.bookingCode || 'Booking Refund',
+            paymentMethod: 'WALLET',
+            idempotencyKey: `cancel_refund_${bookingMeta.id}`,
+            status: 'SUCCESS',
+            description: `100% commission refund (${body.reason})`,
+          },
+        });
+      }
+
+      await tx.financialAuditLog.create({
+        data: {
+          userId: bookingMeta.assignedDriverId,
+          bookingId: bookingMeta.id,
+          action: 'BOOKING_CANCEL_COMMISSION_REFUND',
+          amount: driverRefundAmount,
+          currency: 'INR',
+          referenceId: gatewayRefundInfo?.refundId || bookingMeta.id,
+          idempotencyKey: `audit_cancel_refund_${bookingMeta.id}`,
+        },
+      });
+    }
+
+    // Track agent monthly cancellations (>3 -> temporary block) & penalty wallet auto-deduct
+    let penaltyStatus = penaltyCalc.penaltyAmount > 0 ? 'PENDING' : 'NONE';
+    let monthlyCancelCount = null;
+    let accountTemporarilyBlocked = false;
+    let remainingPendingPenalty = 0;
+
+    if (bookingMeta.creatorId && isCreator) {
+      const creatorRows = await tx.$queryRawUnsafe(
+        `SELECT id, "monthlyCancelCount", "cancelCountMonth", "pendingPenaltyAmount", "accountStatus" FROM users WHERE id = $1 FOR UPDATE`,
+        bookingMeta.creatorId
+      );
+      const creatorRow = creatorRows[0];
+      const prevCount = creatorRow?.cancelCountMonth === currentMonth ? Number(creatorRow.monthlyCancelCount || 0) : 0;
+      monthlyCancelCount = prevCount + 1;
+      accountTemporarilyBlocked = monthlyCancelCount > policyCfg.monthlyCancelLimit;
+
+      let walletDeducted = false;
+      if (penaltyCalc.penaltyAmount > 0 && autoDeductWallet) {
+        const agWallet = await tx.wallet.findUnique({ where: { userId: bookingMeta.creatorId } });
+        if (agWallet) {
+          const wRows = await tx.$queryRawUnsafe(
+            `SELECT id, balance FROM wallets WHERE id = $1 FOR UPDATE`,
+            agWallet.id
+          );
+          const balBefore = Number(wRows[0].balance || 0);
+          if (balBefore >= penaltyCalc.penaltyAmount) {
+            const balAfter = Number((balBefore - penaltyCalc.penaltyAmount).toFixed(2));
+            await tx.wallet.update({ where: { id: agWallet.id }, data: { balance: balAfter } });
+            await tx.walletTransaction.create({
+              data: {
+                transactionId: `TXN-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+                walletId: agWallet.id,
+                userId: bookingMeta.creatorId,
+                bookingId: bookingMeta.id,
+                type: 'DEBIT',
+                category: 'ADJUSTMENT',
+                amount: penaltyCalc.penaltyAmount,
+                balanceBefore: balBefore,
+                balanceAfter: balAfter,
+                counterpartyName: bookingMeta.bookingCode || 'Cancellation Penalty',
+                paymentMethod: 'WALLET',
+                idempotencyKey: `penalty_deduct_${bookingMeta.id}`,
+                status: 'SUCCESS',
+                description: `Agent cancellation penalty (${penaltyCalc.penaltyPercent}% of commission)`,
+              },
+            });
+            await tx.financialAuditLog.create({
+              data: {
+                userId: bookingMeta.creatorId,
+                bookingId: bookingMeta.id,
+                action: 'AGENT_CANCELLATION_PENALTY_DEDUCTED',
+                amount: penaltyCalc.penaltyAmount,
+                currency: 'INR',
+                balanceBefore: balBefore,
+                balanceAfter: balAfter,
+                idempotencyKey: `audit_penalty_${bookingMeta.id}`,
+              },
+            });
+            walletDeducted = true;
+            penaltyStatus = 'DEDUCTED';
+          }
+        }
+      }
+
+      const prevPending = Number(creatorRow?.pendingPenaltyAmount || 0);
+      remainingPendingPenalty = walletDeducted
+        ? prevPending
+        : Number((prevPending + penaltyCalc.penaltyAmount).toFixed(2));
+
+      await tx.user.update({
+        where: { id: bookingMeta.creatorId },
+        data: {
+          cancellationCount: { increment: 1 },
+          monthlyCancelCount,
+          cancelCountMonth: currentMonth,
+          pendingPenaltyAmount: remainingPendingPenalty,
+          ...(accountTemporarilyBlocked
+            ? {
+                accountStatus: 'SUSPENDED',
+                suspendedReason: `Temporarily blocked: ${monthlyCancelCount} cancellations in ${currentMonth} (limit ${policyCfg.monthlyCancelLimit}). Pending admin review.`,
+              }
+            : {}),
+        },
+      });
+    }
+
     const b = await tx.booking.update({
       where: { id: bookingMeta.id },
       data: {
@@ -1053,18 +1328,14 @@ async function cancelBooking({ reqUser, bookingId, body }) {
         cancelledBy: reqUser.id,
         cancelledAt: now,
         cancellationReason: body.reason,
-        cancellationCharges,
+        cancellationCharges: penaltyCalc.penaltyAmount,
+        penaltyAmount: penaltyCalc.penaltyAmount,
+        penaltyStatus,
+        refundedAmount: driverRefundAmount,
+        ...(refundStatus ? { refundStatus, paymentStatus: 'REFUNDED' } : {}),
+        ...(refundNotes ? { refundNotes } : {}),
       },
     });
-
-    let updatedDriverCancellationCount = null;
-    if (isAssignedDriver && bookingMeta.assignedDriverId) {
-      const drv = await tx.user.update({
-        where: { id: bookingMeta.assignedDriverId },
-        data: { cancellationCount: { increment: 1 } },
-      });
-      updatedDriverCancellationCount = drv.cancellationCount;
-    }
 
     await tx.bookingDriverSelection.updateMany({
       where: { bookingId: bookingMeta.id, status: { in: ['PENDING_APPROVAL', 'APPROVED'] } },
@@ -1079,51 +1350,58 @@ async function cancelBooking({ reqUser, bookingId, body }) {
         changedBy: reqUser.id,
         role: reqUser.role,
         reason: body.reason,
-        remarks: body.remarks || `Cancelled by ${reqUser.role}`,
+        remarks:
+          body.remarks ||
+          `Cancelled by ${reqUser.role}. Penalty: INR ${penaltyCalc.penaltyAmount} (${penaltyStatus}).`,
       },
     });
 
-    const recipientId = isCreator ? bookingMeta.assignedDriverId : bookingMeta.creatorId;
-    if (recipientId) {
+    if (bookingMeta.assignedDriverId) {
       await notificationService.createAndDispatchNotification({
-        userId: recipientId,
-        type: 'BOOKING_CANCELLED',
-        title: 'Booking Cancelled',
-        body: `Booking ${bookingMeta.bookingCode || bookingMeta.id} was cancelled. Reason: ${body.reason}`,
+        userId: bookingMeta.assignedDriverId,
+        type: driverRefundAmount > 0 ? 'REFUND_PROCESSED' : 'BOOKING_CANCELLED',
+        title: driverRefundAmount > 0 ? 'Booking Cancelled & Refund Initiated' : 'Booking Cancelled',
+        body:
+          driverRefundAmount > 0
+            ? `Booking ${bookingMeta.bookingCode || bookingMeta.id} was cancelled by agent. Your 100% commission refund (INR ${driverRefundAmount.toFixed(2)}) status: ${refundStatus} (1-2 working days).`
+            : `Booking ${bookingMeta.bookingCode || bookingMeta.id} was cancelled. Reason: ${body.reason}`,
         referenceId: bookingMeta.id,
-        data: { booking_id: bookingMeta.id, cancellation_charges: cancellationCharges },
+        data: { booking_id: bookingMeta.id, refund_status: refundStatus, refund_amount: driverRefundAmount },
         tx,
       });
     }
 
-    return { b, updatedDriverCancellationCount };
+    return {
+      b,
+      penaltyStatus,
+      refundStatus,
+      refundNotes,
+      monthlyCancelCount,
+      accountTemporarilyBlocked,
+      remainingPendingPenalty,
+    };
   });
-
-  const paidViaWallet = await prisma.walletTransaction.aggregate({
-    where: {
-      bookingId: bookingMeta.id,
-      type: 'DEBIT',
-      category: 'BOOKING_PAYMENT',
-      status: 'SUCCESS',
-    },
-    _sum: { amount: true },
-  });
-  const totalWalletPaid = Number(paidViaWallet._sum?.amount || 0);
-  const refundEligibleAmount = Number(Math.max(0, totalWalletPaid - cancellationCharges).toFixed(2));
 
   return {
-    booking_id: cancelled.b.id,
-    booking_code: cancelled.b.bookingCode,
-    status: cancelled.b.status,
-    cancelled_by: cancelled.b.cancelledBy,
-    cancellation_reason: cancelled.b.cancellationReason,
-    cancellation_time: cancelled.b.cancelledAt,
-    cancellation_charges: cancellationCharges,
-    refund_eligible: refundEligibleAmount > 0,
-    refundable_amount: refundEligibleAmount,
-    ...(cancelled.updatedDriverCancellationCount !== null
-      ? { driver_cancellation_count: cancelled.updatedDriverCancellationCount }
-      : {}),
+    booking_id: outcome.b.id,
+    booking_code: outcome.b.bookingCode,
+    status: outcome.b.status,
+    cancelled_by: outcome.b.cancelledBy,
+    cancellation_reason: outcome.b.cancellationReason,
+    cancellation_time: outcome.b.cancelledAt,
+    cancellation_charges: penaltyCalc.penaltyAmount,
+    penalty_amount: penaltyCalc.penaltyAmount,
+    penalty_percent: penaltyCalc.penaltyPercent,
+    penalty_tier: penaltyCalc.tierLabel,
+    penalty_status: outcome.penaltyStatus,
+    pending_penalty_balance: outcome.remainingPendingPenalty,
+    monthly_cancel_count: outcome.monthlyCancelCount,
+    account_temporarily_blocked: outcome.accountTemporarilyBlocked,
+    refund_eligible: driverRefundAmount > 0,
+    refundable_amount: driverRefundAmount,
+    refunded_amount: driverRefundAmount,
+    refund_status: outcome.refundStatus || 'NONE',
+    refund_notes: outcome.refundNotes,
   };
 }
 

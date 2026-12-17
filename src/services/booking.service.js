@@ -299,9 +299,15 @@ function formatBooking(booking, options = {}) {
     payment_mode: booking.paymentMode || null,
     payment_status: booking.paymentStatus || 'PENDING',
     cancellation_charges: Number(booking.cancellationCharges || 0),
+    penalty_amount: Number(booking.penaltyAmount || booking.cancellationCharges || 0),
+    penalty_status: booking.penaltyStatus || 'NONE',
+    cancellation_reason: booking.cancellationReason || null,
+    cancelled_by: booking.cancelledBy || null,
     cancelled_at: booking.cancelledAt || null,
     refunded_amount: Number(booking.refundedAmount || 0),
     refund_status: booking.refundStatus || null,
+    refund_notes: booking.refundNotes || null,
+    cancellation_policy_accepted_at: booking.cancellationPolicyAcceptedAt || null,
     wallet_summary: redactPrivateDetails
       ? null
       : {
@@ -407,6 +413,17 @@ async function buildMutationData(body, existing = null) {
   if (body.customer_name !== undefined) data.customerName = body.customer_name;
   if (body.customer_phone !== undefined) data.customerPhone = body.customer_phone;
   if (body.cancellation_reason !== undefined) data.cancellationReason = body.cancellation_reason;
+  if (body.cancellation_policy_accepted === false) {
+    throw new AppError(
+      'You must read and accept the Cancellation, Refund & Penalty Policy before posting a booking.',
+      400,
+      [{ field: 'cancellation_policy_accepted', message: 'Cancellation policy acceptance is required' }],
+      'POLICY_NOT_ACCEPTED'
+    );
+  }
+  if (body.cancellation_policy_accepted === true) {
+    data.cancellationPolicyAcceptedAt = new Date();
+  }
 
   const mergedForPricing = {
     trip_type: data.tripType ?? existing?.tripType,
@@ -448,15 +465,57 @@ async function estimatePricing(body) {
   });
 }
 
-async function createBooking({ body, reqUser, forceDraft = false }) {
-  const { data, pricingEstimate } = await buildMutationData(body);
+async function assertCreatorEligibleToPostBooking(reqUser, body = {}) {
+  if (!reqUser?.id || reqUser?.tokenType === 'admin' || reqUser?.role === 'admin') {
+    return;
+  }
+  const user = await prisma.user.findUnique({
+    where: { id: reqUser.id },
+    select: {
+      id: true,
+      accountStatus: true,
+      suspendedReason: true,
+      pendingPenaltyAmount: true,
+    },
+  });
+  if (!user) return;
+  if (user.accountStatus === 'SUSPENDED') {
+    throw new AppError(
+      user.suspendedReason || 'Your account is temporarily blocked pending admin review.',
+      403,
+      null,
+      'ACCOUNT_TEMPORARILY_BLOCKED'
+    );
+  }
+  const pending = Number(user.pendingPenaltyAmount || 0);
+  if (pending <= 0) return;
 
+  if (body.auto_deduct_penalty === true) {
+    await require('./wallet.service').payPendingPenalty({ owner: { userId: reqUser.id } });
+    return;
+  }
+
+  throw new AppError(
+    `Clear your pending cancellation penalty of INR ${pending.toFixed(2)} before posting a new booking.`,
+    403,
+    { pending_penalty_amount: pending },
+    'PENDING_PENALTY_DUE'
+  );
+}
+
+async function createBooking({ body, reqUser, forceDraft = false }) {
   const requestedStatus = forceDraft ? 'DRAFT' : normalizeStatusValue(body.status);
   const shouldPublish =
     !forceDraft &&
     (body.publish === true ||
       requestedStatus === 'PUBLISHED' ||
       (body.publish !== false && requestedStatus !== 'DRAFT'));
+
+  if (shouldPublish) {
+    await assertCreatorEligibleToPostBooking(reqUser, body);
+  }
+
+  const { data, pricingEstimate } = await buildMutationData(body);
 
   const targetStatus = shouldPublish ? 'PUBLISHED' : requestedStatus || 'DRAFT';
   data.status = targetStatus;
@@ -555,6 +614,7 @@ async function updateBookingStage({ idOrCode, body, reqUser }) {
   const merged = { ...existing, ...data };
 
   if (shouldPublish) {
+    await assertCreatorEligibleToPostBooking(reqUser, body);
     validateReadyForPublish(merged);
     data.status = 'PUBLISHED';
     data.currentStage = 6;
@@ -593,6 +653,7 @@ async function publishBooking({ idOrCode, body = {}, reqUser }) {
 
   const { data } = await buildMutationData(body, existing);
   const merged = { ...existing, ...data };
+  await assertCreatorEligibleToPostBooking(reqUser, body);
   validateReadyForPublish(merged);
 
   data.status = 'PUBLISHED';

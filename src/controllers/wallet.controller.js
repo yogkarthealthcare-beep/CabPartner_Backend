@@ -49,6 +49,18 @@ const refundBooking = asyncHandler(async (req, res) => {
   });
 });
 
+const payPendingPenalty = asyncHandler(async (req, res) => {
+  const owner = walletService.resolveOwnerFromReqUser(req.user);
+  const result = await walletService.payPendingPenalty({ owner });
+  return sendSuccess(res, {
+    statusCode: 200,
+    message: result.settled
+      ? 'Pending cancellation penalty settled via wallet'
+      : 'No pending cancellation penalty due',
+    data: result
+  });
+});
+
 const listTransactions = asyncHandler(async (req, res) => {
   const owner = walletService.resolveOwnerFromReqUser(req.user);
   const result = await walletService.listTransactions({
@@ -81,6 +93,7 @@ module.exports = {
   addMoney,
   debitWallet,
   refundBooking,
+  payPendingPenalty,
   listTransactions,
   getTransactionById
 };

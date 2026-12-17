@@ -81,6 +81,7 @@ const completeTripSchema = z.object({
 const cancelBookingSchema = z.object({
   reason: z.string({ required_error: 'reason is required' }).trim().min(2).max(500),
   remarks: z.string().trim().max(500).optional(),
+  auto_deduct_wallet: z.boolean().optional().default(true),
 });
 
 module.exports = {

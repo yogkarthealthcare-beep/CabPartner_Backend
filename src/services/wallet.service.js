@@ -149,6 +149,12 @@ async function getWalletSummary(owner) {
   }
 
   const wallet = await getOrCreateWallet(owner);
+  const userRow = owner.userId
+    ? await prisma.user.findUnique({
+        where: { id: owner.userId },
+        select: { pendingPenaltyAmount: true, monthlyCancelCount: true, accountStatus: true }
+      })
+    : null;
 
   const [creditAgg, debitAgg, refundAgg] = await Promise.all([
     prisma.walletTransaction.aggregate({
@@ -186,9 +192,84 @@ async function getWalletSummary(owner) {
     total_credited: Number(creditAgg._sum.amount || 0),
     total_debited: Number(debitAgg._sum.amount || 0),
     total_refunded: Number(refundAgg._sum.amount || 0),
+    pending_penalty_amount: Number(userRow?.pendingPenaltyAmount || 0),
+    monthly_cancel_count: Number(userRow?.monthlyCancelCount || 0),
+    account_status: userRow?.accountStatus || null,
     created_at: wallet.createdAt.toISOString(),
     updated_at: wallet.updatedAt.toISOString()
   };
+}
+
+async function payPendingPenalty({ owner }) {
+  if (!owner?.userId) {
+    throw new AppError('User account required to settle pending penalty', 400);
+  }
+  return prisma.$transaction(async (tx) => {
+    const uRows = await tx.$queryRaw`
+      SELECT id, "pendingPenaltyAmount"
+      FROM users
+      WHERE id = ${owner.userId}
+      FOR UPDATE
+    `;
+    const user = uRows[0];
+    if (!user) throw new AppError('User not found', 404);
+    const pending = Number(user.pendingPenaltyAmount || 0);
+    if (pending <= 0) {
+      return { settled: false, paid_amount: 0, remaining_pending_penalty: 0 };
+    }
+
+    const wallet = await getOrCreateWallet(owner, tx);
+    const locked = await lockWalletForUpdate(tx, wallet.id);
+    const balBefore = Number(locked.balance || 0);
+    if (balBefore < pending) {
+      throw new AppError(
+        `Insufficient wallet balance to clear penalty (Required: INR ${pending.toFixed(2)}, Available: INR ${balBefore.toFixed(2)})`,
+        400,
+        { pending_penalty_amount: pending, wallet_balance: balBefore },
+        'INSUFFICIENT_BALANCE'
+      );
+    }
+    const balAfter = Number((balBefore - pending).toFixed(2));
+    await tx.wallet.update({ where: { id: wallet.id }, data: { balance: balAfter } });
+    await tx.user.update({ where: { id: owner.userId }, data: { pendingPenaltyAmount: 0 } });
+
+    await tx.walletTransaction.create({
+      data: {
+        transactionId: `TXN-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+        walletId: wallet.id,
+        userId: owner.userId,
+        type: 'DEBIT',
+        category: 'ADJUSTMENT',
+        amount: pending,
+        balanceBefore: balBefore,
+        balanceAfter: balAfter,
+        counterpartyName: 'Cancellation Penalty Settlement',
+        paymentMethod: 'WALLET',
+        idempotencyKey: `clear_penalty_${owner.userId}_${Date.now()}`,
+        status: 'SUCCESS',
+        description: 'Pending cancellation penalty settled via wallet'
+      }
+    });
+
+    await tx.financialAuditLog.create({
+      data: {
+        userId: owner.userId,
+        action: 'PENDING_PENALTY_SETTLED',
+        amount: pending,
+        currency: 'INR',
+        balanceBefore: balBefore,
+        balanceAfter: balAfter,
+        idempotencyKey: `audit_clear_penalty_${owner.userId}_${Date.now()}`
+      }
+    });
+
+    return {
+      settled: true,
+      paid_amount: pending,
+      remaining_pending_penalty: 0,
+      wallet_balance: balAfter
+    };
+  });
 }
 
 async function addMoney({ owner, body }) {
@@ -633,6 +714,7 @@ module.exports = {
   addMoney,
   debitWallet,
   refundBookingToWallet,
+  payPendingPenalty,
   listTransactions,
   getTransactionById
 };

@@ -594,3 +594,143 @@ test('DigiLocker XML parser and Aadhaar name/DOB matcher verify matching profile
     prisma.verificationLog.create = origLogCreate;
   }
 });
+
+test('Agent cancellation computes 10%/25%/50% tiered penalty, full driver refund, and pending penalty block', async () => {
+  const { computeAgentPenalty } = require('../src/utils/cancellationPolicy');
+  const now = new Date('2026-12-17T10:00:00Z');
+
+  // >24h before pickup -> 10% of 1000 = 100
+  const t1 = computeAgentPenalty({
+    booking: {
+      assignedDriverId: 'drv-1',
+      pickupCommission: 1000,
+      pickupDate: new Date('2026-12-19T00:00:00Z'),
+      bookingTime: '18:00',
+    },
+    now,
+  });
+  assert.equal(t1.penaltyPercent, 10);
+  assert.equal(t1.penaltyAmount, 100);
+  assert.equal(t1.tierLabel, 'GT_24H');
+
+  // 6 to 24h -> 25% of 1000 = 250
+  const t2 = computeAgentPenalty({
+    booking: {
+      assignedDriverId: 'drv-1',
+      pickupCommission: 1000,
+      pickupDate: new Date('2026-12-18T00:00:00Z'),
+      bookingTime: '06:00',
+    },
+    now,
+  });
+  assert.equal(t2.penaltyPercent, 25);
+  assert.equal(t2.penaltyAmount, 250);
+  assert.equal(t2.tierLabel, '6H_TO_24H');
+
+  // <6h -> 50% of 1000 = 500
+  const t3 = computeAgentPenalty({
+    booking: {
+      assignedDriverId: 'drv-1',
+      pickupCommission: 1000,
+      pickupDate: new Date('2026-12-17T00:00:00Z'),
+      bookingTime: '17:00',
+    },
+    now,
+  });
+  assert.equal(t3.penaltyPercent, 50);
+  assert.equal(t3.penaltyAmount, 500);
+  assert.equal(t3.tierLabel, 'LT_6H');
+
+  // Pending penalty blocks publishing new booking until cleared
+  const origUserFind = prisma.user.findUnique;
+  try {
+    prisma.user.findUnique = async () => ({
+      id: 'ag-1',
+      accountStatus: 'APPROVED',
+      suspendedReason: null,
+      pendingPenaltyAmount: 250,
+    });
+    await assert.rejects(
+      () =>
+        bookingService.createBooking({
+          reqUser: { id: 'ag-1', role: 'travelAgent' },
+          body: {
+            trip_type: 'ONE_WAY',
+            pickup_state: 'UP',
+            pickup_city: 'Kanpur',
+            pickup_address: 'Mall Road',
+            drop_state: 'Delhi',
+            drop_city: 'Delhi',
+            drop_address: 'Airport',
+            booking_date: '2026-12-25',
+            booking_time: '10:00',
+            vehicle_type: 'SEDAN',
+            luggage_count: 2,
+            ac_required: true,
+            total_booking_amount: 5000,
+            pickup_commission: 1000,
+            payment_terms: 'PAY_AT_PICKUP',
+            cancellation_policy_accepted: true,
+            publish: true,
+          },
+        }),
+      (err) => err.statusCode === 403 && err.errorCode === 'PENDING_PENALTY_DUE'
+    );
+  } finally {
+    prisma.user.findUnique = origUserFind;
+  }
+});
+
+test('Driver-initiated cancellation reopens booking, impacts rating/priority, and refuses commission refund', async () => {
+  const origFindFirst = prisma.booking.findFirst;
+  const origTx = prisma.$transaction;
+  try {
+    prisma.booking.findFirst = async () => ({
+      id: 'bk-drv-cancel',
+      bookingCode: 'CP-DRV-1',
+      creatorId: 'agent-1',
+      assignedDriverId: 'drv-1',
+      status: 'CONFIRMED',
+      pickupCommission: 500,
+    });
+    let updatedStatus = null;
+    let driverImpact = null;
+    prisma.$transaction = async (fn) =>
+      fn({
+        user: {
+          findUnique: async () => ({ id: 'drv-1', averageRating: 4.5, cancellationCount: 0 }),
+          update: async ({ data }) => {
+            driverImpact = data;
+            return { id: 'drv-1', cancellationCount: 1, averageRating: data.averageRating };
+          },
+        },
+        booking: {
+          update: async ({ data }) => {
+            updatedStatus = data.status;
+            return { id: 'bk-drv-cancel', bookingCode: 'CP-DRV-1', ...data };
+          },
+        },
+        bookingDriverSelection: { updateMany: async () => ({ count: 1 }) },
+        bookingStatusHistory: { create: async () => ({}) },
+        notification: { create: async () => ({}) },
+        deviceToken: { findMany: async () => [] },
+      });
+
+    const out = await bookingLifecycleService.cancelBooking({
+      reqUser: { id: 'drv-1', role: 'driver' },
+      bookingId: 'bk-drv-cancel',
+      body: { reason: 'Vehicle breakdown' },
+    });
+
+    assert.equal(updatedStatus, 'PUBLISHED');
+    assert.equal(out.reopened, true);
+    assert.equal(out.refund_eligible, false);
+    assert.equal(out.refund_status, 'NOT_ELIGIBLE');
+    assert.equal(out.rating_impacted, true);
+    assert.equal(out.subscription_priority_impacted, true);
+    assert.equal(driverImpact.averageRating, 4.35);
+  } finally {
+    prisma.booking.findFirst = origFindFirst;
+    prisma.$transaction = origTx;
+  }
+});

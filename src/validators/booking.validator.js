@@ -172,7 +172,9 @@ const bookingBodySchema = z
     ),
     status: z.string().trim().optional(),
     publish: z.boolean().optional(),
-    cancellation_reason: optionalTextStr
+    cancellation_reason: optionalTextStr,
+    cancellation_policy_accepted: z.boolean().optional(),
+    auto_deduct_penalty: z.boolean().optional()
   })
   .strict();
 

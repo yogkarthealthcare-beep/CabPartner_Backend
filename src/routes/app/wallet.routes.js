@@ -30,6 +30,7 @@ router.post('/add-money', validate({ body: addMoneySchema }), walletController.a
 router.post('/debit', validate({ body: debitWalletSchema }), walletController.debitWallet);
 
 router.post('/refund', validate({ body: refundBookingSchema }), walletController.refundBooking);
+router.post('/pay-pending-penalty', walletController.payPendingPenalty);
 
 router.post('/withdraw', validate({ body: withdrawWalletSchema }), commercialController.requestWithdrawal);
 router.get('/withdrawals', validate({ query: listPaginationSchema }), commercialController.listWithdrawals);

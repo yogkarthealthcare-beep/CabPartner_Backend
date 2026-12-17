@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const env = require('../config/env');
+const httpClient = require('./httpClient');
 const AppError = require('./AppError');
 
 function getVerificationSecret(provider) {
@@ -56,8 +57,57 @@ function buildMockCheckoutPayload({ orderId }) {
   };
 }
 
+async function initiateGatewayRefund({ gatewayPaymentId, amount, reason, provider = 'MOCK' }) {
+  const numericAmount = Number(amount || 0);
+  if (
+    provider === 'RAZORPAY' &&
+    (env.payment.mode === 'live' || env.payment.mode === 'razorpay') &&
+    env.payment.razorpayKeyId &&
+    env.payment.razorpayKeySecret &&
+    gatewayPaymentId
+  ) {
+    const basicAuth = Buffer.from(
+      `${env.payment.razorpayKeyId}:${env.payment.razorpayKeySecret}`
+    ).toString('base64');
+    try {
+      const res = await httpClient.post(
+        `${env.payment.razorpayBaseUrl}/payments/${encodeURIComponent(gatewayPaymentId)}/refund`,
+        {
+          amount: Math.round(numericAmount * 100),
+          notes: { reason: String(reason || 'Booking cancelled by agent') },
+        },
+        {
+          headers: {
+            Authorization: `Basic ${basicAuth}`,
+            'Content-Type': 'application/json',
+          },
+        }
+      );
+      return {
+        refundId: res.data?.id || `rfnd_${Date.now()}`,
+        status: res.data?.status === 'processed' ? 'PROCESSED' : 'INITIATED',
+        etaText: '1-2 working days',
+      };
+    } catch (err) {
+      return {
+        refundId: null,
+        status: 'INITIATED',
+        etaText: '1-2 working days',
+        gatewayError: err.response?.data?.error?.description || err.message,
+      };
+    }
+  }
+
+  return {
+    refundId: `rfnd_mock_${Date.now()}`,
+    status: 'PROCESSED',
+    etaText: '1-2 working days',
+  };
+}
+
 module.exports = {
   computeGatewaySignature,
   verifyGatewaySignature,
   buildMockCheckoutPayload,
+  initiateGatewayRefund,
 };
